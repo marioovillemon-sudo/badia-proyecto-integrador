@@ -30,6 +30,25 @@ TF 2.22. El modelo se exporta a la web a mano con `src/modelos/exportacion.py`
 `data/sample_data.parquet` es una muestra estratificada de 500 reseñas del dataset
 del modelo, incluida en el repo para poder probar sin descargar nada.
 
+## Web (inferencia en el navegador)
+
+```bash
+cd web
+python -m http.server 8000
+```
+
+Abre http://localhost:8000 en el navegador.
+
+> **No funciona abriendo `index.html` con doble clic** (`file://`): el navegador
+> bloquea el `fetch` de `modelo/modelo.json`. Hace falta servirla con un servidor
+> local como el de arriba.
+
+- TensorFlow.js 4.22.0 está copiado en `web/vendor/tf.min.js`, así que la web funciona
+  **sin internet**. Si esa copia faltara, se carga del CDN de jsDelivr.
+- `web/modelo/modelo.json` lo genera `python -m src.modelos.entrenamiento`.
+- El *Panel técnico* (plegado) muestra backend, latencia, `tf.memory().numTensors`,
+  un botón para estresar la memoria y la verificación Python vs navegador.
+
 ## Fuentes y licencias
 
 - **Olist**: *Brazilian E-Commerce Public Dataset by Olist*, publicado por Olist en
@@ -38,5 +57,6 @@ del modelo, incluida en el repo para poder probar sin descargar nada.
   y se distribuye bajo la **misma licencia CC BY-NC-SA 4.0**
   (https://creativecommons.org/licenses/by-nc-sa/4.0/): uso no comercial, con
   atribución a Olist y compartiendo bajo la misma licencia.
+- **TensorFlow.js** 4.22.0 (`web/vendor/tf.min.js`): Google LLC, licencia Apache 2.0.
 - **Meteo**: Open-Meteo Historical Weather API (https://open-meteo.com/), datos bajo
   CC BY 4.0.

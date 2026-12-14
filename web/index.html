@@ -3,28 +3,92 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Sentimiento de reseñas Olist</title>
+  <title>Sentimiento de reseñas · Olist</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 </head>
 <body>
-  <main>
-    <h1>Sentimiento de reseñas</h1>
-    <p id="estado">Cargando modelo...</p>
+  <header class="cabecera">
+    <div>
+      <h1>Sentimiento de reseñas</h1>
+      <p class="subtitulo">Modelo Keras propio ejecutándose en tu navegador con TensorFlow.js. El texto no sale de tu equipo.</p>
+    </div>
+    <p id="estado" class="estado estado--cargando" role="status">Cargando modelo…</p>
+  </header>
 
-    <label for="entrada">Escribe una reseña:</label>
-    <textarea id="entrada" rows="4" placeholder="Produto muito bom..."></textarea>
-    <p id="resultado">—</p>
+  <main class="rejilla">
+    <section class="tarjeta" aria-labelledby="titulo-entrada">
+      <h2 id="titulo-entrada">Escribe una reseña (en portugués)</h2>
+      <label for="entrada" class="oculto">Texto de la reseña</label>
+      <textarea id="entrada" rows="5" maxlength="1000" disabled
+                placeholder="Produto muito bom, chegou rápido…"
+                aria-describedby="contador"></textarea>
+      <p id="contador" class="ayuda">0 palabras</p>
+      <div id="ejemplos" class="ejemplos" aria-label="Ejemplos"></div>
+    </section>
 
-    <h2>Comprobacion Python vs navegador</h2>
-    <table>
-      <thead>
-        <tr><th>Texto</th><th>Mismos ids</th><th>Python</th><th>Navegador</th><th>Diferencia</th></tr>
-      </thead>
-      <tbody id="comparacion"></tbody>
-    </table>
-    <p id="memoria"></p>
+    <section class="tarjeta" aria-labelledby="titulo-resultado">
+      <h2 id="titulo-resultado">Resultado</h2>
+      <div id="resultado" class="resultado" aria-live="polite">
+        <p id="resultado-texto" class="resultado__texto">Escribe algo para empezar.</p>
+        <div class="barra" aria-hidden="true">
+          <div id="barra-relleno" class="barra__relleno"></div>
+        </div>
+        <p id="resultado-aviso" class="aviso" hidden></p>
+      </div>
+
+      <h3>Palabras que reconoce el modelo</h3>
+      <ul id="palabras" class="palabras" aria-label="Palabras analizadas"></ul>
+      <p class="leyenda">
+        <span class="palabra palabra--conocida">conocida</span>
+        <span class="palabra palabra--desconocida">desconocida</span>
+        <span class="palabra palabra--recortada">fuera de las primeras 40</span>
+      </p>
+    </section>
   </main>
+
+  <details id="panel-tecnico" class="tarjeta panel">
+    <summary>Panel técnico</summary>
+    <div class="panel__rejilla">
+      <section>
+        <h3>Ejecución</h3>
+        <dl class="datos">
+          <dt>Backend TF.js</dt><dd id="backend">—</dd>
+          <dt>Latencia media</dt><dd id="latencia">—</dd>
+          <dt>Parámetros</dt><dd id="parametros">—</dd>
+          <dt>Vocabulario · longitud</dt><dd id="vocabulario">—</dd>
+        </dl>
+      </section>
+      <section>
+        <h3>Memoria</h3>
+        <dl class="datos">
+          <dt>tf.memory().numTensors</dt><dd id="num-tensores">—</dd>
+          <dt>Bytes en tensores</dt><dd id="num-bytes">—</dd>
+        </dl>
+        <button id="boton-estres" type="button" disabled>Estresar (200 predicciones)</button>
+        <p id="resultado-estres" class="ayuda"></p>
+      </section>
+    </div>
+    <details class="verificacion">
+      <summary>Verificación Python vs navegador</summary>
+      <table>
+        <thead>
+          <tr><th>Texto</th><th>Mismos ids</th><th>Python</th><th>Navegador</th><th>Diferencia</th></tr>
+        </thead>
+        <tbody id="comparacion"></tbody>
+      </table>
+    </details>
+  </details>
+
+  <footer class="pie">
+    Datos: <a href="https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce">Brazilian E-Commerce Public Dataset by Olist</a>
+    (CC BY-NC-SA 4.0). Modelo entrenado en Keras y reconstruido aquí con TensorFlow.js.
+  </footer>
+
+  <!-- TF.js local (demo sin internet); si no carga, se usa el CDN -->
+  <script src="vendor/tf.min.js"></script>
+  <script>
+    window.tf || document.write('<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"><\/script>');
+  </script>
   <script src="app.js"></script>
 </body>
 </html>

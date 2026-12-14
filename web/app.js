@@ -1,41 +1,22 @@
-// Inferencia en el navegador con TF.js: se reconstruye la red de Keras
-// con tf.sequential y se cargan los pesos exportados por scripts/exportar_web.py
+// Inferencia en el navegador con TF.js.
+// La red de Keras se reconstruye capa a capa con tf.sequential y se cargan
+// los pesos exportados por src/modelos/exportacion.py (web/modelo/modelo.json).
+
+// ===================== configuracion =====================
 
 // ruta del modelo: ?modelo=... en la URL o el de por defecto
-const params = new URLSearchParams(window.location.search);
-const RUTA_MODELO = params.get("modelo") || "modelo/modelo.json";
+const RUTA_MODELO = new URLSearchParams(window.location.search).get("modelo") || "modelo/modelo.json";
 
 // mismo tokenizador que src/procesamiento/texto.py
 const PATRON_PALABRA = /[a-záàéíóúâêôãõçü]+/g;
 const ID_PAD = 0;
 const ID_OOV = 1;
-const PREDICCIONES_TEST_MEMORIA = 100;
 
-let modelo = null;
-let datos = null;
-
-/**
- * Convierte un texto en ids reales (sin relleno), recortados a `longitud`.
- * @param {string} texto
- * @param {Object<string, number>} vocabulario
- * @param {number} longitud
- * @returns {number[]} ids, forma (T,) con T <= longitud
- */
-function idsReales(texto, vocabulario, longitud) {
-  const palabras = texto.toLowerCase().match(PATRON_PALABRA) || [];
-  const ids = palabras.map((p) => (p in vocabulario ? vocabulario[p] : ID_OOV));
-  return ids.slice(0, longitud);
-}
-
-/**
- * Igual que tokenizar() de Python: ids reales + relleno con ID_PAD hasta `longitud`.
- * @returns {number[]} ids, forma (L,)
- */
-function tokenizar(texto, vocabulario, longitud) {
-  const ids = idsReales(texto, vocabulario, longitud);
-  while (ids.length < longitud) ids.push(ID_PAD);
-  return ids;
-}
+const UMBRAL = 0.5;
+const ESPERA_DEBOUNCE_MS = 250;
+const PREDICCIONES_ESTRES = 200;
+const MUESTRAS_LATENCIA = 20;
+const TOLERANCIA = 1e-6;
 
 // orden en que cada capa de TF.js espera sus pesos (setWeights)
 const ORDEN_PESOS = {
@@ -43,6 +24,81 @@ const ORDEN_PESOS = {
   dense: ["kernel", "bias"],
   batchnorm: ["gamma", "beta", "moving_mean", "moving_variance"],
 };
+
+// reseñas reales del conjunto de test de Olist (no vistas al entrenar)
+const EJEMPLOS = [
+  { nombre: "Positiva 1", texto: "O produto veio como descrito na página e chegou bem antes do prazo determinado. Recomendo!" },
+  { nombre: "Positiva 2", texto: "Recebi o produto antes do prazo. Recomendo a todos a comprar dessa loja." },
+  { nombre: "Negativa 1", texto: "Bom dia, este produto já passou da data prevista de entrega, não recomendo está loja, aguardo retorno" },
+  { nombre: "Negativa 2", texto: "Me foi entregue o modelo errado e não e original. Solicitei a devolução." },
+  { nombre: "Inventada", texto: "Blorfo zintra mépulo" },
+];
+
+// ===================== estado =====================
+
+let modelo = null; // tf.Sequential
+let datos = null;  // JSON exportado: arquitectura, vocabulario, prueba
+const latencias = [];
+
+// ===================== utilidades =====================
+
+const $ = (id) => document.getElementById(id);
+
+// crea un elemento con texto (nunca innerHTML: evita inyectar HTML)
+function crearElemento(etiqueta, texto, clase) {
+  const elemento = document.createElement(etiqueta);
+  elemento.textContent = texto;
+  if (clase) elemento.className = clase;
+  return elemento;
+}
+
+// ejecuta fn solo cuando han pasado `ms` sin nuevas llamadas
+function debounce(fn, ms) {
+  let temporizador = null;
+  return (...argumentos) => {
+    clearTimeout(temporizador);
+    temporizador = setTimeout(() => fn(...argumentos), ms);
+  };
+}
+
+// porcentaje con 1 decimal; en los extremos no muestra un engañoso "0 %" o "100 %"
+function formatearPorcentaje(probabilidad) {
+  if (probabilidad < 0.001) return "< 0,1 %";
+  if (probabilidad > 0.999) return "> 99,9 %";
+  return `${(probabilidad * 100).toLocaleString("es-ES", { maximumFractionDigits: 1 })} %`;
+}
+
+// ===================== tokenizador =====================
+
+/**
+ * Analiza cada palabra del texto: su id y si el modelo la reconoce.
+ * Las que pasan de `longitud` se marcan como recortadas (el modelo no las ve).
+ * @param {string} texto
+ * @returns {{palabra: string, id: number, estado: string}[]}
+ */
+function analizarTexto(texto) {
+  const palabras = texto.toLowerCase().match(PATRON_PALABRA) || [];
+  return palabras.map((palabra, posicion) => {
+    const id = palabra in datos.vocabulario ? datos.vocabulario[palabra] : ID_OOV;
+    let estado = id === ID_OOV ? "desconocida" : "conocida";
+    if (posicion >= datos.arquitectura.longitud) estado = "recortada";
+    return { palabra, id, estado };
+  });
+}
+
+// ids reales (sin relleno) de las palabras que ve el modelo, forma (T,)
+function idsReales(analisis) {
+  return analisis.filter((p) => p.estado !== "recortada").map((p) => p.id);
+}
+
+// igual que tokenizar() de Python: ids reales + relleno hasta `longitud`, forma (L,)
+function tokenizar(texto) {
+  const ids = idsReales(analizarTexto(texto));
+  while (ids.length < datos.arquitectura.longitud) ids.push(ID_PAD);
+  return ids;
+}
+
+// ===================== construccion del modelo =====================
 
 /**
  * Crea la capa de TF.js equivalente a una capa exportada de Keras.
@@ -69,141 +125,251 @@ function crearCapa(capa) {
   }
 }
 
-/**
- * Reconstruye la misma red que en Keras, capa a capa y en el mismo orden.
- * @param {{capas: Object[]}} arq
- * @returns {tf.Sequential} entrada (N, T), salida (N, 1)
- */
-function construirModelo(arq) {
+// reconstruye la red capa a capa: entrada (N, T) -> salida (N, 1)
+function construirModelo(arquitectura) {
   const red = tf.sequential();
-  arq.capas.forEach((capa) => red.add(crearCapa(capa)));
+  arquitectura.capas.forEach((capa) => red.add(crearCapa(capa)));
   return red;
 }
 
-/**
- * Carga los pesos capa a capa y por nombre, comprobando las formas.
- * Los tensores temporales se liberan porque setWeights copia los valores.
- */
+// crea los tensores de una capa en el orden de TF.js, comprobando formas
+function tensoresDeCapa(capa, esperados, indice) {
+  return ORDEN_PESOS[capa.tipo].map((nombre, j) => {
+    const peso = capa.pesos[nombre];
+    if (!peso) throw new Error(`Falta el peso ${nombre} en la capa ${indice} (${capa.tipo})`);
+    if (esperados[j].shape.join(",") !== peso.shape.join(",")) {
+      throw new Error(`Forma distinta en ${capa.tipo}.${nombre}: [${esperados[j].shape}] vs [${peso.shape}]`);
+    }
+    return tf.tensor(peso.valores, peso.shape, "float32");
+  });
+}
+
+// carga los pesos capa a capa; setWeights copia, asi que se liberan los temporales
 function cargarPesos(red, capas) {
   capas.forEach((capa, i) => {
     if (!capa.pesos) return;
     const capaTf = red.layers[i];
-    const esperados = capaTf.getWeights();
-    const tensores = ORDEN_PESOS[capa.tipo].map((nombre, j) => {
-      const peso = capa.pesos[nombre];
-      if (!peso) throw new Error(`Falta el peso ${nombre} en la capa ${i} (${capa.tipo})`);
-      if (esperados[j].shape.join(",") !== peso.shape.join(",")) {
-        throw new Error(`Forma distinta en ${capa.tipo}.${nombre}: [${esperados[j].shape}] vs [${peso.shape}]`);
-      }
-      return tf.tensor(peso.valores, peso.shape, "float32");
-    });
+    const tensores = tensoresDeCapa(capa, capaTf.getWeights(), i);
     capaTf.setWeights(tensores);
     tensores.forEach((t) => t.dispose());
   });
 }
 
+// ===================== inferencia =====================
+
 /**
- * Predice la probabilidad de reseña positiva.
- * @param {string} texto
- * @returns {number|null} probabilidad entre 0 y 1, o null si no hay tokens
+ * Probabilidad de reseña positiva para una secuencia de ids.
+ * tf.tidy libera todos los tensores intermedios; se devuelve un numero.
+ * @param {number[]} ids forma (T,)
+ * @returns {number}
+ */
+function inferir(ids) {
+  return tf.tidy(() => {
+    const x = tf.tensor2d([ids], [1, ids.length], "int32"); // (1, T)
+    return modelo.predict(x).dataSync()[0];                 // (1, 1) -> numero
+  });
+}
+
+/**
+ * Salida en bruto del modelo (sin reglas de fiabilidad), como en Keras.
+ * @returns {number|null} null si no hay palabras (Keras daria NaN = 0/0)
  */
 function predecir(texto) {
-  const arq = datos.arquitectura;
-  // con mascara se pasan solo los ids reales; sin mascara, con relleno como en Keras
-  const ids = arq.mask_zero
-    ? idsReales(texto, datos.vocabulario, arq.longitud)
-    : tokenizar(texto, datos.vocabulario, arq.longitud);
-  if (ids.length === 0) return null; // 0 tokens: Keras daria NaN (0/0)
-  // tf.tidy libera todos los tensores intermedios
-  return tf.tidy(() => {
-    const x = tf.tensor2d([ids], [1, ids.length], "int32");
-    return modelo.predict(x).dataSync()[0];
-  });
+  const ids = datos.arquitectura.mask_zero ? idsReales(analizarTexto(texto)) : tokenizar(texto);
+  return ids.length === 0 ? null : inferir(ids);
 }
 
-const formatear = (v) => (v === null ? "sin prediccion" : v.toFixed(8));
-
-// compara la prediccion del navegador con la de Python
-function comprobarReferencia() {
-  const filas = datos.prueba.map((p) => {
-    const idsJs = tokenizar(p.texto, datos.vocabulario, datos.arquitectura.longitud);
-    const mismosIds = idsJs.join(",") === p.ids.join(",");
-    const predJs = predecir(p.texto);
-    // python = null significa NaN en Keras (texto vacio con mascara)
-    let diferencia;
-    if (p.prediccion_python === null || predJs === null) {
-      diferencia = p.prediccion_python === predJs ? 0 : Infinity; // ambos null = coinciden
-    } else {
-      diferencia = Math.abs(predJs - p.prediccion_python);
-    }
-    return { texto: p.texto, mismosIds, python: p.prediccion_python, navegador: predJs, diferencia };
-  });
-  console.log("[comparacion]", JSON.stringify(filas));
-  document.getElementById("comparacion").innerHTML = filas.map((f) =>
-    `<tr><td>${f.texto || "(vacio)"}</td><td>${f.mismosIds ? "si" : "NO"}</td>` +
-    `<td>${formatear(f.python)}</td><td>${formatear(f.navegador)}</td>` +
-    `<td class="${f.diferencia < 1e-6 ? "ok" : "mal"}">${f.diferencia.toExponential(2)}</td></tr>`
-  ).join("");
+// predice midiendo la latencia (media de las ultimas MUESTRAS_LATENCIA)
+function predecirMidiendo(ids) {
+  const inicio = performance.now();
+  const probabilidad = inferir(ids);
+  latencias.push(performance.now() - inicio);
+  if (latencias.length > MUESTRAS_LATENCIA) latencias.shift();
+  return probabilidad;
 }
 
-// muestra que no hay fugas: el numero de tensores no crece
-function comprobarMemoria() {
+// ===================== interfaz: entrada y resultado =====================
+
+function pintarContador(analisis) {
+  const desconocidas = analisis.filter((p) => p.estado === "desconocida").length;
+  const n = analisis.length;
+  $("contador").textContent =
+    `${n} palabra${n === 1 ? "" : "s"} · ${desconocidas} desconocida${desconocidas === 1 ? "" : "s"}` +
+    ` (el modelo ve las primeras ${datos.arquitectura.longitud})`;
+}
+
+function pintarPalabras(analisis) {
+  const lista = $("palabras");
+  lista.replaceChildren(
+    ...analisis.map((p) => crearElemento("li", p.palabra, `palabra palabra--${p.estado}`))
+  );
+}
+
+// muestra un mensaje sin prediccion (barra vacia)
+function mostrarMensaje(texto) {
+  $("resultado").className = "resultado";
+  $("resultado-texto").textContent = texto;
+  $("barra-relleno").style.width = "0";
+  $("resultado-aviso").hidden = true;
+}
+
+function mostrarPrediccion(probabilidad, aviso) {
+  const positiva = probabilidad >= UMBRAL;
+  $("resultado").className = `resultado resultado--${positiva ? "positiva" : "negativa"}`;
+  $("resultado-texto").textContent =
+    `${positiva ? "Positiva" : "Negativa"} · P(positiva) = ${formatearPorcentaje(probabilidad)}`;
+  $("barra-relleno").style.width = `${probabilidad * 100}%`;
+  $("resultado-aviso").hidden = !aviso;
+  $("resultado-aviso").textContent = aviso || "";
+}
+
+// decide que mostrar segun cuantas palabras reconoce el modelo
+function actualizarResultado(analisis) {
+  const vistas = analisis.filter((p) => p.estado !== "recortada");
+  const desconocidas = vistas.filter((p) => p.estado === "desconocida").length;
+  if (vistas.length === 0) return mostrarMensaje("Escribe al menos una palabra para predecir.");
+  if (desconocidas === vistas.length) return mostrarMensaje("No reconozco ninguna palabra.");
+  const probabilidad = predecirMidiendo(idsReales(analisis));
+  const aviso = desconocidas > vistas.length / 2
+    ? `Baja fiabilidad: no reconozco ${desconocidas} de ${vistas.length} palabras.`
+    : "";
+  mostrarPrediccion(probabilidad, aviso);
+  actualizarPanel();
+}
+
+const actualizarResultadoConEspera = debounce(actualizarResultado, ESPERA_DEBOUNCE_MS);
+
+// al escribir: palabras al momento, prediccion con debounce
+function alEscribir() {
+  const analisis = analizarTexto($("entrada").value);
+  pintarContador(analisis);
+  pintarPalabras(analisis);
+  actualizarResultadoConEspera(analisis);
+}
+
+// al pulsar un ejemplo: sin esperar
+function usarEjemplo(texto) {
+  $("entrada").value = texto;
+  const analisis = analizarTexto(texto);
+  pintarContador(analisis);
+  pintarPalabras(analisis);
+  actualizarResultado(analisis);
+}
+
+function crearBotonesEjemplo() {
+  $("ejemplos").replaceChildren(...EJEMPLOS.map((ejemplo) => {
+    const boton = crearElemento("button", ejemplo.nombre);
+    boton.type = "button";
+    boton.title = ejemplo.texto;
+    boton.addEventListener("click", () => usarEjemplo(ejemplo.texto));
+    return boton;
+  }));
+}
+
+// ===================== panel tecnico =====================
+
+function actualizarPanel() {
+  const memoria = tf.memory();
+  $("num-tensores").textContent = String(memoria.numTensors);
+  $("num-bytes").textContent = `${(memoria.numBytes / 1024).toLocaleString("es-ES", { maximumFractionDigits: 1 })} KB`;
+  if (latencias.length) {
+    const media = latencias.reduce((a, b) => a + b, 0) / latencias.length;
+    $("latencia").textContent = `${media.toFixed(2)} ms (ultimas ${latencias.length})`;
+  }
+}
+
+function pintarInfoModelo() {
+  $("backend").textContent = tf.getBackend();
+  $("parametros").textContent = modelo.countParams().toLocaleString("es-ES");
+  const tamVocab = Object.keys(datos.vocabulario).length.toLocaleString("es-ES");
+  $("vocabulario").textContent = `${tamVocab} palabras · L = ${datos.arquitectura.longitud}`;
+}
+
+// muchas predicciones seguidas: el numero de tensores no debe crecer
+function estresar() {
   const antes = tf.memory().numTensors;
-  for (let i = 0; i < PREDICCIONES_TEST_MEMORIA; i++) predecir("produto muito bom");
+  const ids = idsReales(analizarTexto(EJEMPLOS[0].texto));
+  for (let i = 0; i < PREDICCIONES_ESTRES; i++) predecirMidiendo(ids);
   const despues = tf.memory().numTensors;
-  const texto = `Tensores antes: ${antes} / despues de ${PREDICCIONES_TEST_MEMORIA} predicciones: ${despues}`;
-  console.log("[memoria]", texto);
-  document.getElementById("memoria").textContent = texto;
+  const veredicto = antes === despues ? "sin fugas" : "¡FUGA DE MEMORIA!";
+  $("resultado-estres").textContent =
+    `${PREDICCIONES_ESTRES} predicciones: tensores ${antes} → ${despues} (${veredicto})`;
+  console.log("[memoria]", antes, despues);
+  actualizarPanel();
 }
 
-function mostrarPrediccion() {
-  const texto = document.getElementById("entrada").value;
-  const resultado = document.getElementById("resultado");
-  const cobertura = contarDesconocidas(texto);
-  if (cobertura.total === 0) {
-    resultado.textContent = "Escribe al menos una palabra para predecir.";
-    return;
-  }
-  if (cobertura.desconocidas === cobertura.total) {
-    resultado.textContent = "No reconozco ninguna palabra.";
-    return;
-  }
-  const prob = predecir(texto);
-  let mensaje = `${prob >= 0.5 ? "Positiva" : "Negativa"} (${(prob * 100).toFixed(1)} %)`;
-  if (cobertura.desconocidas > cobertura.total / 2) {
-    mensaje += ` - baja fiabilidad: no reconozco ${cobertura.desconocidas} de ${cobertura.total} palabras`;
-  }
-  resultado.textContent = mensaje;
+// fila de la tabla de verificacion Python vs navegador
+function filaComparacion(prueba) {
+  const mismosIds = tokenizar(prueba.texto).join(",") === prueba.ids.join(",");
+  const navegador = predecir(prueba.texto);
+  const python = prueba.prediccion_python; // null = NaN en Keras
+  const diferencia = python === null || navegador === null
+    ? (python === navegador ? 0 : Infinity)
+    : Math.abs(navegador - python);
+  return { texto: prueba.texto, mismosIds, python, navegador, diferencia };
 }
 
-/**
- * Cuenta las palabras del texto (ya recortadas a `longitud`) y cuantas son <oov>.
- * @param {string} texto
- * @returns {{total: number, desconocidas: number}}
- */
-function contarDesconocidas(texto) {
-  const ids = idsReales(texto, datos.vocabulario, datos.arquitectura.longitud);
-  return { total: ids.length, desconocidas: ids.filter((id) => id === ID_OOV).length };
+function pintarVerificacion() {
+  const filas = datos.prueba.map(filaComparacion);
+  console.log("[comparacion]", JSON.stringify(filas));
+  const formatear = (v) => (v === null ? "sin predicción" : v.toFixed(8));
+  $("comparacion").replaceChildren(...filas.map((f) => {
+    const tr = document.createElement("tr");
+    tr.append(
+      crearElemento("td", f.texto || "(vacío)"),
+      crearElemento("td", f.mismosIds ? "sí" : "NO", f.mismosIds ? "ok" : "mal"),
+      crearElemento("td", formatear(f.python)),
+      crearElemento("td", formatear(f.navegador)),
+      crearElemento("td", f.diferencia.toExponential(2), f.diferencia < TOLERANCIA ? "ok" : "mal"),
+    );
+    return tr;
+  }));
+}
+
+// ===================== arranque y cierre =====================
+
+function ponerEstado(texto, tipo) {
+  $("estado").textContent = texto;
+  $("estado").className = `estado estado--${tipo}`;
+}
+
+async function cargarDatos() {
+  const respuesta = await fetch(RUTA_MODELO);
+  if (!respuesta.ok) throw new Error(`No se pudo leer ${RUTA_MODELO} (HTTP ${respuesta.status})`);
+  return respuesta.json();
+}
+
+function activarInterfaz() {
+  $("entrada").disabled = false;
+  $("boton-estres").disabled = false;
+  $("entrada").addEventListener("input", alEscribir);
+  $("boton-estres").addEventListener("click", estresar);
+  crearBotonesEjemplo();
+  $("entrada").focus();
 }
 
 async function iniciar() {
-  const estado = document.getElementById("estado");
   try {
-    const respuesta = await fetch(RUTA_MODELO);
-    if (!respuesta.ok) throw new Error(`No se pudo leer ${RUTA_MODELO}`);
-    datos = await respuesta.json();
+    if (typeof tf === "undefined") throw new Error("No se pudo cargar TensorFlow.js");
+    await tf.ready();
+    datos = await cargarDatos();
     modelo = construirModelo(datos.arquitectura);
     cargarPesos(modelo, datos.arquitectura.capas);
-    estado.textContent = `Modelo cargado: ${RUTA_MODELO} (mask_zero=${datos.arquitectura.mask_zero})`;
-    comprobarReferencia();
-    comprobarMemoria();
-    document.getElementById("entrada").addEventListener("input", mostrarPrediccion);
+    inferir([ID_OOV]); // calentamiento: la primera prediccion compila los shaders
+    pintarInfoModelo();
+    pintarVerificacion();
+    actualizarPanel();
+    activarInterfaz();
+    ponerEstado("Modelo listo", "listo");
   } catch (error) {
-    console.error("[error]", error.message);
-    estado.textContent = `Error: ${error.message}`;
+    console.error("[error]", error);
+    ponerEstado(`Error: ${error.message}`, "error");
   }
 }
 
-// liberar el modelo al cerrar la pagina
-window.addEventListener("beforeunload", () => { if (modelo) modelo.dispose(); });
+// liberar el modelo (y sus pesos en GPU) al cerrar la pagina
+window.addEventListener("pagehide", () => {
+  if (modelo) modelo.dispose();
+});
+
 iniciar();
