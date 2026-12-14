@@ -16,7 +16,7 @@ python scripts/diagnostico_hardware.py
 
 `tensorflowjs` **no** está en `requirements.txt`: en Windows nativo no se puede
 importar (depende de `tensorflow_decision_forests`) y en Colab es incompatible con
-TF 2.22. El modelo se exporta a la web a mano con `scripts/exportar_web.py`
+TF 2.22. El modelo se exporta a la web a mano con `src/modelos/exportacion.py`
 (arquitectura, pesos y vocabulario en JSON) y se reconstruye en `web/app.js`.
 
 ## Datos

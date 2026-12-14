@@ -37,44 +37,69 @@ function tokenizar(texto, vocabulario, longitud) {
   return ids;
 }
 
+// orden en que cada capa de TF.js espera sus pesos (setWeights)
+const ORDEN_PESOS = {
+  embedding: ["embeddings"],
+  dense: ["kernel", "bias"],
+  batchnorm: ["gamma", "beta", "moving_mean", "moving_variance"],
+};
+
 /**
- * Reconstruye la misma arquitectura que en Keras.
- * La entrada no tiene longitud fija (inputShape [null]): con mask_zero se
+ * Crea la capa de TF.js equivalente a una capa exportada de Keras.
+ * El embedding no tiene longitud fija (inputShape [null]): con mask_zero se
  * pasan solo los ids reales, y asi globalAveragePooling1d (que en TF.js
  * ignora la mascara) promedia solo tokens reales = media enmascarada de Keras.
- * @param {{vocab_size:number, embedding_dim:number, longitud:number, mask_zero:boolean}} arq
+ */
+function crearCapa(capa) {
+  switch (capa.tipo) {
+    case "embedding":
+      return tf.layers.embedding({ inputDim: capa.entrada, outputDim: capa.salida, inputShape: [null] });
+    case "media_global":
+      return tf.layers.globalAveragePooling1d();
+    case "dense":
+      return tf.layers.dense({ units: capa.unidades, activation: capa.activacion });
+    case "batchnorm":
+      return tf.layers.batchNormalization({ epsilon: capa.epsilon });
+    case "activacion":
+      return tf.layers.activation({ activation: capa.funcion });
+    case "dropout":
+      return tf.layers.dropout({ rate: capa.tasa }); // no hace nada al predecir
+    default:
+      throw new Error(`Capa no soportada: ${capa.tipo}`);
+  }
+}
+
+/**
+ * Reconstruye la misma red que en Keras, capa a capa y en el mismo orden.
+ * @param {{capas: Object[]}} arq
  * @returns {tf.Sequential} entrada (N, T), salida (N, 1)
  */
 function construirModelo(arq) {
   const red = tf.sequential();
-  red.add(tf.layers.embedding({
-    inputDim: arq.vocab_size,
-    outputDim: arq.embedding_dim,
-    inputShape: [null],
-  }));
-  red.add(tf.layers.globalAveragePooling1d());
-  red.add(tf.layers.dense({ units: 1, activation: "sigmoid" }));
+  arq.capas.forEach((capa) => red.add(crearCapa(capa)));
   return red;
 }
 
 /**
- * Carga los pesos del JSON comprobando las formas.
+ * Carga los pesos capa a capa y por nombre, comprobando las formas.
  * Los tensores temporales se liberan porque setWeights copia los valores.
  */
-function cargarPesos(red, pesos) {
-  const esperados = red.getWeights();
-  if (esperados.length !== pesos.length) {
-    throw new Error(`Numero de pesos distinto: ${esperados.length} vs ${pesos.length}`);
-  }
-  const tensores = pesos.map((p, i) => {
-    const forma = esperados[i].shape.join(",");
-    if (forma !== p.shape.join(",")) {
-      throw new Error(`Forma distinta en ${p.nombre}: [${forma}] vs [${p.shape}]`);
-    }
-    return tf.tensor(p.valores, p.shape, "float32");
+function cargarPesos(red, capas) {
+  capas.forEach((capa, i) => {
+    if (!capa.pesos) return;
+    const capaTf = red.layers[i];
+    const esperados = capaTf.getWeights();
+    const tensores = ORDEN_PESOS[capa.tipo].map((nombre, j) => {
+      const peso = capa.pesos[nombre];
+      if (!peso) throw new Error(`Falta el peso ${nombre} en la capa ${i} (${capa.tipo})`);
+      if (esperados[j].shape.join(",") !== peso.shape.join(",")) {
+        throw new Error(`Forma distinta en ${capa.tipo}.${nombre}: [${esperados[j].shape}] vs [${peso.shape}]`);
+      }
+      return tf.tensor(peso.valores, peso.shape, "float32");
+    });
+    capaTf.setWeights(tensores);
+    tensores.forEach((t) => t.dispose());
   });
-  red.setWeights(tensores);
-  tensores.forEach((t) => t.dispose());
 }
 
 /**
@@ -133,13 +158,32 @@ function comprobarMemoria() {
 
 function mostrarPrediccion() {
   const texto = document.getElementById("entrada").value;
-  const prob = predecir(texto);
   const resultado = document.getElementById("resultado");
-  if (prob === null) {
+  const cobertura = contarDesconocidas(texto);
+  if (cobertura.total === 0) {
     resultado.textContent = "Escribe al menos una palabra para predecir.";
     return;
   }
-  resultado.textContent = `${prob >= 0.5 ? "Positiva" : "Negativa"} (${(prob * 100).toFixed(1)} %)`;
+  if (cobertura.desconocidas === cobertura.total) {
+    resultado.textContent = "No reconozco ninguna palabra.";
+    return;
+  }
+  const prob = predecir(texto);
+  let mensaje = `${prob >= 0.5 ? "Positiva" : "Negativa"} (${(prob * 100).toFixed(1)} %)`;
+  if (cobertura.desconocidas > cobertura.total / 2) {
+    mensaje += ` - baja fiabilidad: no reconozco ${cobertura.desconocidas} de ${cobertura.total} palabras`;
+  }
+  resultado.textContent = mensaje;
+}
+
+/**
+ * Cuenta las palabras del texto (ya recortadas a `longitud`) y cuantas son <oov>.
+ * @param {string} texto
+ * @returns {{total: number, desconocidas: number}}
+ */
+function contarDesconocidas(texto) {
+  const ids = idsReales(texto, datos.vocabulario, datos.arquitectura.longitud);
+  return { total: ids.length, desconocidas: ids.filter((id) => id === ID_OOV).length };
 }
 
 async function iniciar() {
@@ -149,7 +193,7 @@ async function iniciar() {
     if (!respuesta.ok) throw new Error(`No se pudo leer ${RUTA_MODELO}`);
     datos = await respuesta.json();
     modelo = construirModelo(datos.arquitectura);
-    cargarPesos(modelo, datos.pesos);
+    cargarPesos(modelo, datos.arquitectura.capas);
     estado.textContent = `Modelo cargado: ${RUTA_MODELO} (mask_zero=${datos.arquitectura.mask_zero})`;
     comprobarReferencia();
     comprobarMemoria();
