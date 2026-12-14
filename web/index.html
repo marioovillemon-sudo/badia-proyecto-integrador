@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sentimiento de reseñas Olist</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Sentimiento de reseñas</h1>
+    <p id="estado">Cargando modelo...</p>
+
+    <label for="entrada">Escribe una reseña:</label>
+    <textarea id="entrada" rows="4" placeholder="Produto muito bom..."></textarea>
+    <p id="resultado">—</p>
+
+    <h2>Comprobacion Python vs navegador</h2>
+    <table>
+      <thead>
+        <tr><th>Texto</th><th>Mismos ids</th><th>Python</th><th>Navegador</th><th>Diferencia</th></tr>
+      </thead>
+      <tbody id="comparacion"></tbody>
+    </table>
+    <p id="memoria"></p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -36,3 +36,7 @@ diagnostico.json
 # enunciado del profesor (no es mio) e instrucciones privadas
 ENUNCIADO_Badia.pdf
 CLAUDE.md
+
+# salidas de la prueba de exportacion (se regeneran con scripts/)
+vocab_prueba.json
+web/modelo/prueba_*.json
