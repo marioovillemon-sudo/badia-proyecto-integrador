@@ -15,32 +15,42 @@ let modelo = null;
 let datos = null;
 
 /**
- * Convierte un texto en ids de longitud fija (igual que en Python).
+ * Convierte un texto en ids reales (sin relleno), recortados a `longitud`.
  * @param {string} texto
  * @param {Object<string, number>} vocabulario
  * @param {number} longitud
+ * @returns {number[]} ids, forma (T,) con T <= longitud
+ */
+function idsReales(texto, vocabulario, longitud) {
+  const palabras = texto.toLowerCase().match(PATRON_PALABRA) || [];
+  const ids = palabras.map((p) => (p in vocabulario ? vocabulario[p] : ID_OOV));
+  return ids.slice(0, longitud);
+}
+
+/**
+ * Igual que tokenizar() de Python: ids reales + relleno con ID_PAD hasta `longitud`.
  * @returns {number[]} ids, forma (L,)
  */
 function tokenizar(texto, vocabulario, longitud) {
-  const palabras = texto.toLowerCase().match(PATRON_PALABRA) || [];
-  const ids = palabras.map((p) => (p in vocabulario ? vocabulario[p] : ID_OOV));
-  const recortados = ids.slice(0, longitud);
-  while (recortados.length < longitud) recortados.push(ID_PAD);
-  return recortados;
+  const ids = idsReales(texto, vocabulario, longitud);
+  while (ids.length < longitud) ids.push(ID_PAD);
+  return ids;
 }
 
 /**
  * Reconstruye la misma arquitectura que en Keras.
+ * La entrada no tiene longitud fija (inputShape [null]): con mask_zero se
+ * pasan solo los ids reales, y asi globalAveragePooling1d (que en TF.js
+ * ignora la mascara) promedia solo tokens reales = media enmascarada de Keras.
  * @param {{vocab_size:number, embedding_dim:number, longitud:number, mask_zero:boolean}} arq
- * @returns {tf.Sequential} entrada (N, L), salida (N, 1)
+ * @returns {tf.Sequential} entrada (N, T), salida (N, 1)
  */
 function construirModelo(arq) {
   const red = tf.sequential();
   red.add(tf.layers.embedding({
     inputDim: arq.vocab_size,
     outputDim: arq.embedding_dim,
-    inputShape: [arq.longitud],
-    maskZero: arq.mask_zero,
+    inputShape: [null],
   }));
   red.add(tf.layers.globalAveragePooling1d());
   red.add(tf.layers.dense({ units: 1, activation: "sigmoid" }));
@@ -70,17 +80,23 @@ function cargarPesos(red, pesos) {
 /**
  * Predice la probabilidad de reseña positiva.
  * @param {string} texto
- * @returns {number} probabilidad entre 0 y 1
+ * @returns {number|null} probabilidad entre 0 y 1, o null si no hay tokens
  */
 function predecir(texto) {
   const arq = datos.arquitectura;
-  const ids = tokenizar(texto, datos.vocabulario, arq.longitud);
+  // con mascara se pasan solo los ids reales; sin mascara, con relleno como en Keras
+  const ids = arq.mask_zero
+    ? idsReales(texto, datos.vocabulario, arq.longitud)
+    : tokenizar(texto, datos.vocabulario, arq.longitud);
+  if (ids.length === 0) return null; // 0 tokens: Keras daria NaN (0/0)
   // tf.tidy libera todos los tensores intermedios
   return tf.tidy(() => {
-    const x = tf.tensor2d([ids], [1, arq.longitud], "int32");
+    const x = tf.tensor2d([ids], [1, ids.length], "int32");
     return modelo.predict(x).dataSync()[0];
   });
 }
+
+const formatear = (v) => (v === null ? "sin prediccion" : v.toFixed(8));
 
 // compara la prediccion del navegador con la de Python
 function comprobarReferencia() {
@@ -89,14 +105,19 @@ function comprobarReferencia() {
     const mismosIds = idsJs.join(",") === p.ids.join(",");
     const predJs = predecir(p.texto);
     // python = null significa NaN en Keras (texto vacio con mascara)
-    const diferencia = p.prediccion_python === null ? NaN : Math.abs(predJs - p.prediccion_python);
+    let diferencia;
+    if (p.prediccion_python === null || predJs === null) {
+      diferencia = p.prediccion_python === predJs ? 0 : Infinity; // ambos null = coinciden
+    } else {
+      diferencia = Math.abs(predJs - p.prediccion_python);
+    }
     return { texto: p.texto, mismosIds, python: p.prediccion_python, navegador: predJs, diferencia };
   });
   console.log("[comparacion]", JSON.stringify(filas));
   document.getElementById("comparacion").innerHTML = filas.map((f) =>
     `<tr><td>${f.texto || "(vacio)"}</td><td>${f.mismosIds ? "si" : "NO"}</td>` +
-    `<td>${f.python === null ? "NaN" : f.python.toFixed(8)}</td><td>${f.navegador.toFixed(8)}</td>` +
-    `<td class="${f.diferencia < 1e-6 ? "ok" : "mal"}">${Number.isNaN(f.diferencia) ? "n/a" : f.diferencia.toExponential(2)}</td></tr>`
+    `<td>${formatear(f.python)}</td><td>${formatear(f.navegador)}</td>` +
+    `<td class="${f.diferencia < 1e-6 ? "ok" : "mal"}">${f.diferencia.toExponential(2)}</td></tr>`
   ).join("");
 }
 
@@ -113,8 +134,12 @@ function comprobarMemoria() {
 function mostrarPrediccion() {
   const texto = document.getElementById("entrada").value;
   const prob = predecir(texto);
-  document.getElementById("resultado").textContent =
-    `${prob >= 0.5 ? "Positiva" : "Negativa"} (${(prob * 100).toFixed(1)} %)`;
+  const resultado = document.getElementById("resultado");
+  if (prob === null) {
+    resultado.textContent = "Escribe al menos una palabra para predecir.";
+    return;
+  }
+  resultado.textContent = `${prob >= 0.5 ? "Positiva" : "Negativa"} (${(prob * 100).toFixed(1)} %)`;
 }
 
 async function iniciar() {
