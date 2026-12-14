@@ -1,0 +1,38 @@
+# entornos virtuales
+venv/
+.venv/
+env/
+.conda/
+
+# credenciales
+.env
+.env.*
+
+# datos pesados (solo se sube la muestra)
+*.csv
+*.parquet
+!data/sample_data.parquet
+data/raw/
+
+# pesos y modelos
+*.pt
+*.pth
+*.h5
+*.keras
+modelos_guardados/
+
+# python, tests y cobertura
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# salidas generadas
+diagnostico.json
+
+# enunciado del profesor (no es mio) e instrucciones privadas
+ENUNCIADO_Badia.pdf
+CLAUDE.md
