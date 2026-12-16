@@ -7,78 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.procesamiento import analisis
 from src.procesamiento import etl_pipeline as etl
-
-
-def oid(numero: int) -> str:
-    """Id hexadecimal de 32 caracteres como los de Olist."""
-    return f"{numero:032x}"
-
-
-@pytest.fixture
-def tablas_mini() -> dict[str, pd.DataFrame]:
-    """5 pedidos: 2 entregados (uno tarde), 1 cancelado, 1 delivered sin
-    fecha (incoherente) y 1 con entrega antes de la compra (lo rechaza Pydantic).
-    """
-    pedidos = pd.DataFrame({
-        "order_id": [oid(i) for i in range(1, 6)],
-        "customer_id": [f"c{i}" for i in range(1, 6)],
-        "order_status": ["delivered", "delivered", "canceled", "delivered", "delivered"],
-        "order_purchase_timestamp": ["2017-01-01 10:00", "2017-01-02 11:00",
-                                     "2017-01-03 09:00", "2017-01-04 08:00", "2017-01-10 08:00"],
-        "order_approved_at": [None] * 5,
-        "order_delivered_carrier_date": [None] * 5,
-        "order_delivered_customer_date": ["2017-01-05 15:00", "2017-01-20 18:30",
-                                          None, None, "2017-01-05 08:00"],
-        "order_estimated_delivery_date": ["2017-01-10 00:00", "2017-01-10 00:00",
-                                          "2017-01-12 00:00", "2017-01-12 00:00",
-                                          "2017-01-20 00:00"],
-    })
-    clientes = pd.DataFrame({
-        "customer_id": [f"c{i}" for i in range(1, 6)],
-        "customer_unique_id": [f"u{i}" for i in range(1, 6)],
-        "customer_zip_code_prefix": [1000, 20000, 1000, 1000, 1000],
-        "customer_city": ["sao paulo", "rio", "sao paulo", "sao paulo", "sao paulo"],
-        "customer_state": ["SP", "RJ", "SP", "SP", "SP"],
-    })
-    resenas = pd.DataFrame({
-        "review_id": [oid(101), oid(102), oid(103), oid(104), oid(101), oid(106), oid(107)],
-        "order_id": [oid(1), oid(2), oid(3), oid(4), oid(2), oid(1), oid(5)],
-        "review_score": [5, 1, 2, 3, 4, 4, 5],
-        "review_comment_title": [None] * 7,
-        "review_comment_message": ["Muito bom", "Atrasou demais", None, "ok", "dup",
-                                   "antigua", "x"],
-        "review_creation_date": ["2017-01-06", "2017-01-21", "2017-01-13", "2017-01-13",
-                                 "2017-01-21", "2017-01-06", "2017-01-06"],
-        "review_answer_timestamp": ["2017-01-07 10:00", "2017-01-22 10:00", "2017-01-14 10:00",
-                                    "2017-01-14 10:00", "2017-01-22 11:00", "2017-01-06 12:00",
-                                    "2017-01-07 10:00"],
-    })
-    items = pd.DataFrame({
-        "order_id": [oid(1), oid(1), oid(2)],
-        "order_item_id": [1, 2, 1],
-        "product_id": ["p1", "p2", "p3"],
-        "seller_id": ["s1", "s1", "s2"],
-        "shipping_limit_date": ["2017-01-02"] * 3,
-        "price": [10.0, 20.0, 50.0],
-        "freight_value": [5.0, 5.0, 12.5],
-    })
-    return {"pedidos": pedidos, "resenas": resenas, "clientes": clientes, "items": items}
-
-
-@pytest.fixture
-def meteo_mini() -> pd.DataFrame:
-    """Meteo diaria de SP y RJ; precipitacion = numero de dia (1, 2, 3...)."""
-    fechas = pd.date_range("2016-12-20", "2017-01-31", freq="D")
-    trozos = [
-        pd.DataFrame({
-            "estado": estado, "fecha": fechas,
-            "temp_min": 20.0, "temp_max": 30.0 + desfase,
-            "precipitacion": np.arange(1, len(fechas) + 1, dtype=float),
-        })
-        for estado, desfase in [("SP", 0.0), ("RJ", 2.0)]
-    ]
-    return pd.concat(trozos, ignore_index=True)
+from tests.conftest import oid
 
 
 # ---------- centroides ----------
@@ -377,56 +308,6 @@ def test_muestra_estratificada() -> None:
     assert len(pequena) == 10
 
 
-# ---------- PCA ----------
-
-def test_pca_svd_formas_y_varianza() -> None:
-    # Arrange
-    rng = np.random.default_rng(42)
-    matriz = rng.normal(size=(100, 6))
-    # Act
-    proyeccion, componentes, varianza = etl.pca_svd(matriz, k=2)
-    # Assert
-    assert proyeccion.shape == (100, 2)
-    assert componentes.shape == (2, 6)
-    assert varianza.shape == (6,)
-    assert np.isfinite(proyeccion).all()
-    assert varianza.sum() == pytest.approx(1.0)
-    assert np.all(np.diff(varianza) <= 0)  # ordenada de mayor a menor
-
-
-def test_pca_svd_coincide_con_autovalores() -> None:
-    # Arrange
-    rng = np.random.default_rng(7)
-    matriz = rng.normal(size=(200, 4)) @ rng.normal(size=(4, 4))
-    # Act
-    _, _, varianza = etl.pca_svd(matriz, k=4)
-    # Assert: misma varianza explicada via autovalores de la covarianza
-    autovalores = np.linalg.eigvalsh(np.cov(etl.estandarizar(matriz), rowvar=False))[::-1]
-    np.testing.assert_allclose(varianza, autovalores / autovalores.sum())
-
-
-def test_pca_svd_determinista() -> None:
-    # Arrange
-    matriz = np.random.default_rng(3).normal(size=(50, 3))
-    # Act / Assert
-    for a, b in zip(etl.pca_svd(matriz, 2), etl.pca_svd(matriz, 2)):
-        np.testing.assert_array_equal(a, b)
-
-
-@pytest.mark.parametrize("k", [0, 7])
-def test_pca_svd_k_invalido(k: int) -> None:
-    with pytest.raises(ValueError, match="k debe"):
-        etl.pca_svd(np.ones((5, 6)) + np.arange(6), k)
-
-
-def test_estandarizar_columna_constante() -> None:
-    # Arrange
-    matriz = np.array([[1.0, 5.0], [2.0, 5.0], [3.0, 5.0]])
-    # Act / Assert
-    with pytest.raises(ValueError, match="constantes"):
-        etl.estandarizar(matriz)
-
-
 # ---------- ETL completo ----------
 
 def test_ejecutar_etl(tablas_mini: dict[str, pd.DataFrame], meteo_mini: pd.DataFrame) -> None:
@@ -445,27 +326,7 @@ def test_ejecutar_etl(tablas_mini: dict[str, pd.DataFrame], meteo_mini: pd.DataF
     assert m["entregas_fuera_rango_meteo"] == 0
     assert resultado.rechazos == {"Pedido.fecha_entrega": 1}
     assert set(resultado.tablas) >= {"puntuacion_por_retraso", "pca_pesos"}
-    assert resultado.tablas["pca_pesos"].shape == (len(etl.COLUMNAS_PCA), 2)
-
-
-def test_entrega_fuera_de_rango_meteo_se_descarta_en_pca(
-    tablas_mini: dict[str, pd.DataFrame], meteo_mini: pd.DataFrame
-) -> None:
-    # Arrange: la meteo empieza el 2016-12-31, asi la lluvia_7d del pedido 1
-    # (entregado el 2017-01-05) no tiene 7 dias previos
-    meteo = meteo_mini.loc[meteo_mini["fecha"] >= "2016-12-31"]
-    pedidos, _ = etl.limpiar_pedidos(tablas_mini["pedidos"], tablas_mini["clientes"])
-    resenas, _, _ = etl.limpiar_resenas(tablas_mini["resenas"])
-    datos = etl.unir_tablas(resenas, pedidos, etl.agregar_items(tablas_mini["items"]))
-    # Act
-    con_meteo = etl.anadir_meteo(datos, etl.preparar_meteo(meteo))
-    matriz, descartadas = etl.matriz_pca(con_meteo)
-    # Assert
-    fuera = con_meteo["entregado"] & con_meteo["lluvia_7d"].isna()
-    assert fuera.sum() == 1
-    assert descartadas == 1
-    assert matriz.shape == (1, len(etl.COLUMNAS_PCA))
-    assert np.isfinite(matriz).all()
+    assert resultado.tablas["pca_pesos"].shape == (len(analisis.COLUMNAS_PCA), 2)
 
 
 def test_cargar_tablas_ids_como_texto(

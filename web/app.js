@@ -13,6 +13,8 @@ const ID_PAD = 0;
 const ID_OOV = 1;
 
 const UMBRAL = 0.5;
+const PROB_MIN_VISIBLE = 0.001; // por debajo se muestra "< 0,1 %"
+const PROB_MAX_VISIBLE = 0.999; // por encima se muestra "> 99,9 %"
 const ESPERA_DEBOUNCE_MS = 250;
 const PREDICCIONES_ESTRES = 200;
 const MUESTRAS_LATENCIA = 20;
@@ -63,8 +65,8 @@ function debounce(fn, ms) {
 
 // porcentaje con 1 decimal; en los extremos no muestra un engañoso "0 %" o "100 %"
 function formatearPorcentaje(probabilidad) {
-  if (probabilidad < 0.001) return "< 0,1 %";
-  if (probabilidad > 0.999) return "> 99,9 %";
+  if (probabilidad < PROB_MIN_VISIBLE) return "< 0,1 %";
+  if (probabilidad > PROB_MAX_VISIBLE) return "> 99,9 %";
   return `${(probabilidad * 100).toLocaleString("es-ES", { maximumFractionDigits: 1 })} %`;
 }
 

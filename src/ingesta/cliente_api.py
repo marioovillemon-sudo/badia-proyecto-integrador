@@ -35,6 +35,7 @@ ESPERA_MIN_S: int = 1
 ESPERA_MAX_S: int = 30
 MAX_CONCURRENCIA: int = 5
 HTTP_OK: int = 200
+MAX_CARACTERES_ERROR: int = 200  # recorte del cuerpo en los mensajes de error
 CODIGOS_REINTENTABLES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
 COLUMNAS_METEO: list[str] = ["estado", "fecha", "temp_min", "temp_max", "precipitacion"]
 
@@ -101,6 +102,9 @@ def parsear_respuesta(datos: dict[str, Any]) -> Iterator[DiaMeteo]:
 def comprobar_respuesta(respuesta: httpx.Response) -> None:
     """Clasifica el codigo HTTP en reintentable o error definitivo.
 
+    Args:
+        respuesta: Respuesta de httpx ya recibida.
+
     Raises:
         ErrorReintentable: Si el codigo es 429 o 5xx.
         ErrorApi: Si es cualquier otro codigo distinto de 200.
@@ -108,7 +112,7 @@ def comprobar_respuesta(respuesta: httpx.Response) -> None:
     if respuesta.status_code in CODIGOS_REINTENTABLES:
         raise ErrorReintentable(f"HTTP {respuesta.status_code}")
     if respuesta.status_code != HTTP_OK:
-        raise ErrorApi(f"HTTP {respuesta.status_code}: {respuesta.text[:200]}")
+        raise ErrorApi(f"HTTP {respuesta.status_code}: {respuesta.text[:MAX_CARACTERES_ERROR]}")
 
 
 @retry(
@@ -135,7 +139,16 @@ async def pedir_meteo(cliente: httpx.AsyncClient, peticion: PeticionMeteo) -> li
 async def pedir_con_limite(
     semaforo: asyncio.Semaphore, cliente: httpx.AsyncClient, peticion: PeticionMeteo
 ) -> list[DiaMeteo]:
-    """Llama a pedir_meteo sin pasar de MAX_CONCURRENCIA peticiones a la vez."""
+    """Llama a pedir_meteo sin pasar de MAX_CONCURRENCIA peticiones a la vez.
+
+    Args:
+        semaforo: Semaforo compartido por todas las peticiones.
+        cliente: Cliente HTTP asincrono.
+        peticion: Ubicacion y rango de fechas.
+
+    Returns:
+        Lista de dias validados.
+    """
     async with semaforo:
         return await pedir_meteo(cliente, peticion)
 
@@ -174,7 +187,16 @@ async def descargar_meteo(
 def crear_peticiones(
     ubicaciones: list[Ubicacion], inicio: date, fin: date
 ) -> list[PeticionMeteo]:
-    """Crea una peticion por ubicacion con el mismo rango de fechas."""
+    """Crea una peticion por ubicacion con el mismo rango de fechas.
+
+    Args:
+        ubicaciones: Centroides validados (uno por estado).
+        inicio: Primer dia a descargar.
+        fin: Ultimo dia a descargar.
+
+    Returns:
+        Una PeticionMeteo por ubicacion.
+    """
     return [PeticionMeteo(ubicacion=u, fecha_inicio=inicio, fecha_fin=fin) for u in ubicaciones]
 
 
@@ -195,6 +217,9 @@ def rango_fechas(pedidos: pd.DataFrame) -> tuple[date, date]:
 def resultados_a_dataframe(resultados: dict[str, list[DiaMeteo]]) -> pd.DataFrame:
     """Pasa los dias validados a una tabla larga (estado, fecha, ...).
 
+    Args:
+        resultados: Estado -> lista de dias validados.
+
     Returns:
         DataFrame con COLUMNAS_METEO, fecha datetime y estado category.
     """
@@ -210,7 +235,12 @@ def resultados_a_dataframe(resultados: dict[str, list[DiaMeteo]]) -> pd.DataFram
 
 
 def guardar_meteo(tabla: pd.DataFrame, ruta: Path) -> None:
-    """Guarda la tabla de meteo en Parquet (crea la carpeta si falta)."""
+    """Guarda la tabla de meteo en Parquet (crea la carpeta si falta).
+
+    Args:
+        tabla: Salida de resultados_a_dataframe.
+        ruta: Fichero .parquet de destino.
+    """
     ruta.parent.mkdir(parents=True, exist_ok=True)
     tabla.to_parquet(ruta, index=False)
 
@@ -219,6 +249,12 @@ async def ejecutar(
     ruta_geo: Path, ruta_clientes: Path, ruta_pedidos: Path, ruta_salida: Path
 ) -> defaultdict[str, list[str]]:
     """Flujo completo: centroides -> peticiones -> descarga -> Parquet.
+
+    Args:
+        ruta_geo: CSV olist_geolocation.
+        ruta_clientes: CSV olist_customers.
+        ruta_pedidos: CSV olist_orders.
+        ruta_salida: Parquet de salida.
 
     Returns:
         Los fallos agrupados por tipo de error.
@@ -238,7 +274,11 @@ async def ejecutar(
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Punto de entrada por linea de comandos."""
+    """Punto de entrada por linea de comandos.
+
+    Args:
+        argv: Argumentos de linea de comandos (None = sys.argv).
+    """
     parser = argparse.ArgumentParser(description="Descarga la meteo de Open-Meteo por estado")
     parser.add_argument("--geo", type=Path, default=RUTA_GEO)
     parser.add_argument("--clientes", type=Path, default=RUTA_CLIENTES)

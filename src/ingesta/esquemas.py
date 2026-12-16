@@ -48,6 +48,12 @@ def normalizar_estado(valor: Any) -> Any:
 
     Se usa en modo "before" para que min_length/max_length vean la sigla
     ya limpia. Si no es texto se devuelve tal cual y Pydantic dara el error.
+
+    Args:
+        valor: Valor recibido (cualquier tipo).
+
+    Returns:
+        La sigla limpia, o el valor original si no es texto.
     """
     if isinstance(valor, str):
         return valor.strip().upper()
@@ -56,6 +62,12 @@ def normalizar_estado(valor: Any) -> Any:
 
 def comprobar_estado(valor: str) -> str:
     """Comprueba que la sigla es uno de los 27 estados de Brasil.
+
+    Args:
+        valor: Sigla ya normalizada.
+
+    Returns:
+        La misma sigla.
 
     Raises:
         ValueError: Si la sigla no existe.
@@ -77,13 +89,30 @@ class Resena(BaseModel):
     @field_validator("review_id", "order_id")
     @classmethod
     def validar_ids(cls, valor: str) -> str:
-        """Los ids de Olist son hexadecimales."""
+        """Los ids de Olist son hexadecimales.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            Id en minusculas.
+
+        Raises:
+            ValueError: Si no es hexadecimal.
+        """
         return comprobar_hex(valor)
 
     @field_validator("comentario")
     @classmethod
     def limpiar_comentario(cls, valor: str | None) -> str | None:
-        """Un comentario vacio o solo con espacios pasa a None."""
+        """Un comentario vacio o solo con espacios pasa a None.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            Comentario sin espacios extremos, o None.
+        """
         if valor is None or not valor.strip():
             return None
         return valor.strip()
@@ -101,19 +130,46 @@ class Pedido(BaseModel):
     @field_validator("order_id")
     @classmethod
     def validar_id(cls, valor: str) -> str:
-        """El id de Olist es hexadecimal."""
+        """El id de Olist es hexadecimal.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            Id en minusculas.
+
+        Raises:
+            ValueError: Si no es hexadecimal.
+        """
         return comprobar_hex(valor)
 
     @field_validator("estado", mode="before")
     @classmethod
     def limpiar_estado(cls, valor: Any) -> Any:
-        """Normaliza la sigla antes de comprobar su longitud."""
+        """Normaliza la sigla antes de comprobar su longitud.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            Sigla limpia (ver normalizar_estado).
+        """
         return normalizar_estado(valor)
 
     @field_validator("estado")
     @classmethod
     def validar_estado(cls, valor: str) -> str:
-        """La sigla debe ser un estado de Brasil."""
+        """La sigla debe ser un estado de Brasil.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            La misma sigla.
+
+        Raises:
+            ValueError: Si no es un estado.
+        """
         return comprobar_estado(valor)
 
     @field_validator("fecha_entrega")
@@ -121,7 +177,18 @@ class Pedido(BaseModel):
     def entrega_tras_compra(
         cls, valor: datetime | None, info: ValidationInfo
     ) -> datetime | None:
-        """La entrega no puede ser anterior a la compra."""
+        """La entrega no puede ser anterior a la compra.
+
+        Args:
+            valor: Valor del campo.
+            info: Campos ya validados (fecha_compra).
+
+        Returns:
+            La fecha sin cambios.
+
+        Raises:
+            ValueError: Si es anterior a fecha_compra.
+        """
         compra = info.data.get("fecha_compra")
         if valor is not None and compra is not None and valor < compra:
             raise ValueError("fecha_entrega anterior a fecha_compra")
@@ -138,13 +205,30 @@ class Ubicacion(BaseModel):
     @field_validator("estado", mode="before")
     @classmethod
     def limpiar_estado(cls, valor: Any) -> Any:
-        """Normaliza la sigla antes de comprobar su longitud."""
+        """Normaliza la sigla antes de comprobar su longitud.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            Sigla limpia (ver normalizar_estado).
+        """
         return normalizar_estado(valor)
 
     @field_validator("estado")
     @classmethod
     def validar_estado(cls, valor: str) -> str:
-        """La sigla debe ser un estado de Brasil."""
+        """La sigla debe ser un estado de Brasil.
+
+        Args:
+            valor: Valor del campo.
+
+        Returns:
+            La misma sigla.
+
+        Raises:
+            ValueError: Si no es un estado.
+        """
         return comprobar_estado(valor)
 
 
@@ -158,7 +242,18 @@ class PeticionMeteo(BaseModel):
     @field_validator("fecha_fin")
     @classmethod
     def fin_tras_inicio(cls, valor: date, info: ValidationInfo) -> date:
-        """El rango no puede estar invertido."""
+        """El rango no puede estar invertido.
+
+        Args:
+            valor: Valor del campo.
+            info: Campos ya validados (fecha_inicio).
+
+        Returns:
+            La fecha sin cambios.
+
+        Raises:
+            ValueError: Si es anterior a fecha_inicio.
+        """
         inicio = info.data.get("fecha_inicio")
         if inicio is not None and valor < inicio:
             raise ValueError("fecha_fin anterior a fecha_inicio")
@@ -176,7 +271,18 @@ class DiaMeteo(BaseModel):
     @field_validator("temp_max")
     @classmethod
     def max_mayor_que_min(cls, valor: float | None, info: ValidationInfo) -> float | None:
-        """La maxima no puede ser menor que la minima (si hay ambas)."""
+        """La maxima no puede ser menor que la minima (si hay ambas).
+
+        Args:
+            valor: Valor del campo.
+            info: Campos ya validados (temp_min).
+
+        Returns:
+            La temperatura sin cambios.
+
+        Raises:
+            ValueError: Si temp_max < temp_min.
+        """
         minima = info.data.get("temp_min")
         if valor is not None and minima is not None and valor < minima:
             raise ValueError("temp_max menor que temp_min")

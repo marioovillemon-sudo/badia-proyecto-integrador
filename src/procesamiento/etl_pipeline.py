@@ -6,7 +6,8 @@ Flujo (ejecutar_etl, sin I/O):
     items              -> agregar_items (precio, flete, n_items por pedido)
     meteo              -> preparar_meteo (huecos cortos, lluvia 7 dias previos)
     unir_tablas + anadir_meteo -> datos (una fila por reseña)
-    -> resenas_modelo, serie_puntuacion_diaria, PCA y tablas de analisis
+    -> resenas_modelo, serie_puntuacion_diaria
+    -> tablas de analisis y PCA (src/procesamiento/analisis.py)
 
 main() solo lee ficheros, llama a ejecutar_etl, imprime el informe y guarda Parquet.
 
@@ -25,6 +26,7 @@ import pandas as pd
 from pydantic import BaseModel, ValidationError
 
 from src.ingesta.esquemas import LAT_MAX, LAT_MIN, LON_MAX, LON_MIN, Pedido, Resena, Ubicacion
+from src.procesamiento.analisis import matriz_pca, tablas_analisis
 
 # ---------- columnas y parametros ----------
 COL_CP_GEO: str = "geolocation_zip_code_prefix"
@@ -71,7 +73,6 @@ ESTADO_ENTREGADO: str = "delivered"
 
 PUNTUACION_NEUTRA: int = 3
 UMBRAL_POSITIVA: int = 4
-UMBRAL_NEGATIVA: int = 2
 VENTANA_LLUVIA: int = 7
 VENTANA_MEDIA_MOVIL: int = 7
 MAX_HUECO_SERIE: int = 7
@@ -79,12 +80,6 @@ MAX_HUECO_METEO: int = 3
 VARIABLES_METEO: list[str] = ["temp_min", "temp_max", "precipitacion"]
 LIMITES_RETRASO: list[float] = [-np.inf, 0, 3, 7, 14, np.inf]
 ETIQUETAS_RETRASO: list[str] = ["a tiempo", "1-3 dias", "4-7 dias", "8-14 dias", ">14 dias"]
-CUARTILES: int = 4
-COLUMNAS_PCA: list[str] = [
-    "dias_entrega", "dias_retraso", "precio_total", "flete", "n_items", "lluvia_7d",
-]
-COMPONENTES_PCA: int = 2
-CORRELACION: list[str] = ["dias_retraso", "lluvia_7d", "temp_max_entrega", "review_score"]
 SEMILLA: int = 42
 TAM_MUESTRA: int = 500
 
@@ -374,7 +369,19 @@ def serie_puntuacion_diaria(datos: pd.DataFrame) -> pd.DataFrame:
 def unir_tablas(
     resenas: pd.DataFrame, pedidos: pd.DataFrame, items: pd.DataFrame
 ) -> pd.DataFrame:
-    """Une reseñas, pedidos e items (validate detecta duplicados inesperados)."""
+    """Une reseñas, pedidos e items (validate detecta duplicados inesperados).
+
+    Args:
+        resenas: Salida de limpiar_resenas (una fila por reseña).
+        pedidos: Salida de limpiar_pedidos (una fila por pedido).
+        items: Salida de agregar_items (una fila por pedido).
+
+    Returns:
+        Una fila por reseña con las columnas de las tres tablas.
+
+    Raises:
+        pandas.errors.MergeError: Si hay pedidos duplicados.
+    """
     datos = resenas.merge(pedidos, on="order_id", how="inner", validate="one_to_one")
     return datos.merge(items, on="order_id", how="left", validate="many_to_one")
 
@@ -384,6 +391,13 @@ def anadir_meteo(datos: pd.DataFrame, meteo: pd.DataFrame) -> pd.DataFrame:
 
     La fecha de entrega se normaliza a dia antes del merge. Los no
     entregados y las entregas fuera del rango de meteo quedan en NaN.
+
+    Args:
+        datos: Salida de unir_tablas.
+        meteo: Salida de preparar_meteo (una fila por estado y dia).
+
+    Returns:
+        Copia de `datos` con lluvia_7d, temp_max_entrega y demas variables.
     """
     tabla = datos.copy()
     tabla["fecha_entrega_dia"] = tabla["fecha_entrega"].dt.normalize()
@@ -396,7 +410,14 @@ def anadir_meteo(datos: pd.DataFrame, meteo: pd.DataFrame) -> pd.DataFrame:
 
 
 def clasificar_retraso(dias_retraso: pd.Series) -> pd.Series:
-    """Agrupa los dias de retraso en clases (category ordenada)."""
+    """Agrupa los dias de retraso en clases (category ordenada).
+
+    Args:
+        dias_retraso: Dias entre la fecha estimada y la de entrega.
+
+    Returns:
+        Serie categorica con ETIQUETAS_RETRASO (NaN si no hay entrega).
+    """
     return pd.cut(dias_retraso, bins=LIMITES_RETRASO, labels=ETIQUETAS_RETRASO)
 
 
@@ -404,6 +425,9 @@ def resenas_modelo(datos: pd.DataFrame) -> pd.DataFrame:
     """Dataset del modelo: solo reseñas con comentario y sin puntuacion 3.
 
     etiqueta = 1 si review_score >= 4 (positiva), 0 si <= 2 (negativa).
+
+    Args:
+        datos: Tabla unida del ETL.
 
     Returns:
         Tabla (review_id, texto, review_score, estado, etiqueta).
@@ -420,6 +444,11 @@ def muestra_estratificada(
 ) -> pd.DataFrame:
     """Muestra pequeña que respeta la proporcion de cada etiqueta.
 
+    Args:
+        modelo: Dataset del modelo con la columna "etiqueta".
+        tamano: Filas aproximadas de la muestra.
+        semilla: Semilla para que la muestra sea reproducible.
+
     Returns:
         Aproximadamente `tamano` filas (todas si hay menos).
     """
@@ -429,128 +458,6 @@ def muestra_estratificada(
         .sample(frac=fraccion, random_state=semilla)
         .reset_index(drop=True)
     )
-
-
-# ---------- PCA con SVD ----------
-
-def estandarizar(matriz: np.ndarray) -> np.ndarray:
-    """Centra y escala cada columna (broadcasting).
-
-    Args:
-        matriz: Datos de forma (N, F).
-
-    Returns:
-        Matriz (N, F) con media 0 y desviacion 1 por columna.
-
-    Raises:
-        ValueError: Si alguna columna es constante (desviacion 0).
-    """
-    media = matriz.mean(axis=0)  # (F,)
-    desviacion = matriz.std(axis=0)  # (F,)
-    if np.any(desviacion == 0):
-        raise ValueError("hay columnas constantes: no se pueden estandarizar")
-    return (matriz - media) / desviacion
-
-
-def pca_svd(matriz: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """PCA mediante np.linalg.svd sobre los datos estandarizados.
-
-    Xs = U S Vt; las filas de Vt son las direcciones principales y la
-    varianza explicada de cada componente es S^2 / sum(S^2).
-
-    Args:
-        matriz: Datos de forma (N, F).
-        k: Numero de componentes (1 <= k <= F).
-
-    Returns:
-        (proyeccion (N, k), componentes (k, F), varianza_explicada (F,)).
-
-    Raises:
-        ValueError: Si k esta fuera de rango.
-    """
-    if not 1 <= k <= matriz.shape[1]:
-        raise ValueError(f"k debe estar entre 1 y {matriz.shape[1]}")
-    estandar = estandarizar(matriz)
-    _, valores_singulares, vt = np.linalg.svd(estandar, full_matrices=False)
-    varianza = valores_singulares**2 / np.sum(valores_singulares**2)
-    componentes = vt[:k]
-    return estandar @ componentes.T, componentes, varianza
-
-
-def matriz_pca(datos: pd.DataFrame) -> tuple[np.ndarray, int]:
-    """Matriz numerica de los pedidos entregados sin nulos.
-
-    Returns:
-        (matriz (N, F) con COLUMNAS_PCA, filas descartadas por nulos).
-    """
-    entregados = datos.loc[datos["entregado"], COLUMNAS_PCA]
-    completos = entregados.dropna()
-    return completos.to_numpy(dtype=float), len(entregados) - len(completos)
-
-
-# ---------- analisis ----------
-
-def porcentaje(mascara: pd.Series) -> float:
-    """Porcentaje de valores True."""
-    return float(mascara.mean() * 100)
-
-
-def tablas_analisis(datos: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Tablas clima-retraso-puntuacion (groupby: split-apply-combine)."""
-    negativa = datos["review_score"] <= UMBRAL_NEGATIVA
-    con_retraso = datos["dias_retraso"] > 0
-    tabla = datos.assign(negativa=negativa, con_retraso=con_retraso)
-
-    por_retraso = tabla.groupby("clase_retraso", observed=True).agg(
-        puntuacion_media=("review_score", "mean"),
-        pct_negativas=("negativa", porcentaje),
-        pedidos=("review_score", "size"),
-    )
-
-    entregados = tabla.loc[tabla["entregado"] & tabla["lluvia_7d"].notna()].copy()
-    entregados["cuartil_lluvia_7d"] = pd.qcut(
-        entregados["lluvia_7d"], CUARTILES, duplicates="drop"
-    )
-    por_lluvia = entregados.groupby("cuartil_lluvia_7d", observed=True).agg(
-        pct_con_retraso=("con_retraso", porcentaje),
-        retraso_medio=("dias_retraso", "mean"),
-        puntuacion_media=("review_score", "mean"),
-        pedidos=("review_score", "size"),
-    )
-
-    por_estado = tabla.groupby("estado", observed=True).agg(
-        puntuacion_media=("review_score", "mean"),
-        pct_con_retraso=("con_retraso", porcentaje),
-        pct_no_entregado=("entregado", lambda s: porcentaje(~s)),
-        pedidos=("review_score", "size"),
-    ).sort_values("pedidos", ascending=False)
-
-    por_entrega = tabla.groupby("entregado").agg(
-        puntuacion_media=("review_score", "mean"),
-        pct_negativas=("negativa", porcentaje),
-        pedidos=("review_score", "size"),
-    )
-
-    correlacion = tabla[CORRELACION].corr(method="spearman")
-
-    matriz, _ = matriz_pca(tabla)
-    _, componentes, varianza = pca_svd(matriz, COMPONENTES_PCA)
-    nombres = [f"PC{i + 1}" for i in range(COMPONENTES_PCA)]
-    pca_pesos = pd.DataFrame(componentes.T, index=COLUMNAS_PCA, columns=nombres)
-    pca_varianza = pd.DataFrame(
-        {"varianza_explicada": varianza, "acumulada": np.cumsum(varianza)},
-        index=[f"PC{i + 1}" for i in range(len(varianza))],
-    )
-
-    return {
-        "puntuacion_por_retraso": por_retraso,
-        "retraso_por_lluvia_7d": por_lluvia,
-        "por_estado": por_estado,
-        "entregado_vs_no": por_entrega,
-        "correlacion_spearman": correlacion,
-        "pca_varianza": pca_varianza,
-        "pca_pesos": pca_pesos,
-    }
 
 
 # ---------- orquestacion ----------
@@ -575,12 +482,37 @@ def ejecutar_etl(tablas: dict[str, pd.DataFrame], meteo: pd.DataFrame) -> Result
 
     modelo = resenas_modelo(datos)
     serie = serie_puntuacion_diaria(datos)
+    leidas = {"resenas_leidas": len(tablas["resenas"]), "pedidos_leidos": len(tablas["pedidos"])}
+    return ResultadoEtl(
+        datos=datos, modelo=modelo, serie=serie, tablas=tablas_analisis(datos),
+        metricas=calcular_metricas(leidas, duplicados, datos, modelo, serie),
+        rechazos=rechazos_pedidos + rechazos_resenas,
+    )
+
+
+def calcular_metricas(
+    leidas: dict[str, int],
+    duplicados: int,
+    datos: pd.DataFrame,
+    modelo: pd.DataFrame,
+    serie: pd.DataFrame,
+) -> dict[str, int]:
+    """Recuentos del ETL para el informe (no modifica las tablas).
+
+    Args:
+        leidas: Filas leidas {"resenas_leidas": n, "pedidos_leidos": n}.
+        duplicados: Reseñas duplicadas quitadas.
+        datos: Tabla unida (una fila por reseña).
+        modelo: Dataset del modelo (resenas_modelo).
+        serie: Serie diaria de puntuacion por estado.
+
+    Returns:
+        Diccionario nombre -> recuento, en el orden del informe.
+    """
     _, descartadas_pca = matriz_pca(datos)
     huecos = serie["puntuacion_media"].isna()
-
-    metricas = {
-        "resenas_leidas": len(tablas["resenas"]),
-        "pedidos_leidos": len(tablas["pedidos"]),
+    return {
+        **leidas,
         "duplicados_quitados": duplicados,
         "filas_datos": len(datos),
         "no_entregados": int((~datos["entregado"]).sum()),
@@ -599,14 +531,17 @@ def ejecutar_etl(tablas: dict[str, pd.DataFrame], meteo: pd.DataFrame) -> Result
         "dias_interpolados": int(serie["interpolado"].sum()),
         "dias_sin_dato_hueco_largo": int(huecos.sum()),
     }
-    return ResultadoEtl(
-        datos=datos, modelo=modelo, serie=serie, tablas=tablas_analisis(datos),
-        metricas=metricas, rechazos=rechazos_pedidos + rechazos_resenas,
-    )
 
 
 def generar_informe(resultado: ResultadoEtl) -> str:
-    """Texto legible con las metricas, los rechazos y las tablas de analisis."""
+    """Texto legible con las metricas, los rechazos y las tablas de analisis.
+
+    Args:
+        resultado: Salida de ejecutar_etl.
+
+    Returns:
+        Informe en texto plano, listo para imprimir.
+    """
     lineas = ["=== METRICAS ==="]
     lineas += [f"{nombre:36s} {valor:>8d}" for nombre, valor in resultado.metricas.items()]
     lineas.append("\n=== RECHAZADOS POR PYDANTIC (campo) ===")
@@ -625,6 +560,12 @@ def cargar_tablas(carpeta: Path) -> dict[str, pd.DataFrame]:
 
     Los ids se leen como texto: un id hexadecimal solo con digitos
     ("000...01") se convertiria en numero y no casaria en los merges.
+
+    Args:
+        carpeta: Carpeta con los CSV de FICHEROS_OLIST.
+
+    Returns:
+        Diccionario nombre corto ("pedidos", ...) -> DataFrame.
     """
     return {
         nombre: pd.read_csv(
@@ -635,13 +576,22 @@ def cargar_tablas(carpeta: Path) -> dict[str, pd.DataFrame]:
 
 
 def guardar_parquet(tabla: pd.DataFrame, ruta: Path) -> None:
-    """Guarda una tabla en Parquet creando la carpeta si falta."""
+    """Guarda una tabla en Parquet creando la carpeta si falta.
+
+    Args:
+        tabla: Tabla a guardar (sin indice).
+        ruta: Fichero .parquet de destino.
+    """
     ruta.parent.mkdir(parents=True, exist_ok=True)
     tabla.to_parquet(ruta, index=False)
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Orquesta: lee, ejecuta el ETL, imprime el informe y guarda Parquet."""
+    """Orquesta: lee, ejecuta el ETL, imprime el informe y guarda Parquet.
+
+    Args:
+        argv: Argumentos de linea de comandos (None = sys.argv).
+    """
     parser = argparse.ArgumentParser(description="ETL de Olist + meteo")
     parser.add_argument("--raw", type=Path, default=RUTA_RAW)
     parser.add_argument("--meteo", type=Path, default=RUTA_METEO)

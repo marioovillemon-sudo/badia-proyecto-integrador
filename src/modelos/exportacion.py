@@ -38,6 +38,12 @@ TEXTOS_PRUEBA: list[str] = [
 def buscar_embedding(modelo: keras.Model) -> keras.layers.Embedding:
     """Devuelve la capa Embedding del modelo.
 
+    Args:
+        modelo: Modelo Keras construido.
+
+    Returns:
+        La primera capa Embedding.
+
     Raises:
         ValueError: Si el modelo no tiene capa Embedding.
     """
@@ -49,6 +55,9 @@ def buscar_embedding(modelo: keras.Model) -> keras.layers.Embedding:
 
 def pesos_capa(capa: keras.layers.Layer) -> dict[str, dict[str, Any]]:
     """Pesos de una capa por nombre, como listas planas con su forma.
+
+    Args:
+        capa: Capa Keras (p. ej. Embedding con pesos (V, D)).
 
     Returns:
         Diccionario nombre -> {"shape": [...], "valores": [...]}.
@@ -64,6 +73,12 @@ def pesos_capa(capa: keras.layers.Layer) -> dict[str, dict[str, Any]]:
 
 def describir_capa(capa: keras.layers.Layer) -> dict[str, Any]:
     """Traduce una capa Keras a la descripcion que entiende app.js.
+
+    Args:
+        capa: Capa Keras del modelo.
+
+    Returns:
+        {"tipo": ..., parametros de la capa, "pesos": pesos_capa(capa)}.
 
     Raises:
         ValueError: Si la capa no tiene equivalente soportado en la web.
@@ -137,7 +152,16 @@ def predicciones_referencia(
 def construir_exportacion(
     modelo: keras.Model, vocabulario: dict[str, int], textos: list[str] = TEXTOS_PRUEBA
 ) -> dict[str, Any]:
-    """Arma el diccionario completo que se guarda como JSON (sin I/O)."""
+    """Arma el diccionario completo que se guarda como JSON (sin I/O).
+
+    Args:
+        modelo: Modelo Keras entrenado.
+        vocabulario: Palabra -> id (0 = <pad>, 1 = <oov>).
+        textos: Textos con prediccion de referencia para comparar en la web.
+
+    Returns:
+        {"arquitectura", "vocabulario", "prueba"}.
+    """
     arquitectura = extraer_arquitectura(modelo)
     return {
         "arquitectura": arquitectura,
@@ -147,13 +171,22 @@ def construir_exportacion(
 
 
 def guardar_json(datos: Mapping[str, Any], ruta: Path) -> None:
-    """Escribe el JSON creando la carpeta si falta."""
+    """Escribe el JSON creando la carpeta si falta.
+
+    Args:
+        datos: Diccionario serializable a JSON.
+        ruta: Fichero de destino.
+    """
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Exporta un .keras y su vocabulario a JSON para la web."""
+    """Exporta un .keras y su vocabulario a JSON para la web.
+
+    Args:
+        argv: Argumentos de linea de comandos (None = sys.argv).
+    """
     parser = argparse.ArgumentParser(description="Exporta un modelo Keras para TF.js")
     parser.add_argument("--modelo", type=Path, required=True)
     parser.add_argument("--vocab", type=Path, required=True)

@@ -35,6 +35,8 @@ RUTA_WEB: Path = Path("web/modelo/modelo.json")
 RUTA_CURVAS: Path = Path("docs/curvas_loss.png")
 UMBRALES_BUSQUEDA: np.ndarray = np.round(np.linspace(0.05, 0.95, 91), 2)
 NUM_CLASES: int = 2
+TAM_FIGURA: tuple[float, float] = (11, 4)  # pulgadas (ancho, alto)
+DPI_FIGURA: int = 110
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,11 @@ class ConfigEntrenamiento:
 # ---------- datos ----------
 
 def fijar_semilla(semilla: int) -> None:
-    """Fija semillas de Python, NumPy y TF y activa ops deterministas."""
+    """Fija semillas de Python, NumPy y TF y activa ops deterministas.
+
+    Args:
+        semilla: Semilla comun para todas las librerias.
+    """
     keras.utils.set_random_seed(semilla)
     tf.config.experimental.enable_op_determinism()
 
@@ -157,7 +163,15 @@ def calcular_pesos_clase(etiquetas: np.ndarray) -> dict[int, float]:
 # ---------- entrenamiento ----------
 
 def crear_callbacks(config: ConfigEntrenamiento, ruta_checkpoint: Path) -> list[keras.callbacks.Callback]:
-    """EarlyStopping, ModelCheckpoint y ReduceLROnPlateau sobre val_loss."""
+    """EarlyStopping, ModelCheckpoint y ReduceLROnPlateau sobre val_loss.
+
+    Args:
+        config: Hiperparametros (paciencias, factor y lr minima).
+        ruta_checkpoint: Fichero .keras donde se guarda el mejor modelo.
+
+    Returns:
+        Lista de 3 callbacks para fit().
+    """
     return [
         keras.callbacks.EarlyStopping(
             monitor="val_loss", patience=config.paciencia_parada, restore_best_weights=True
@@ -182,8 +196,10 @@ def entrenar(
 
     Args:
         modelo: Modelo sin compilar (N, L) -> (N, 1).
-        x_train: Ids (N_train, L). y_train: etiquetas (N_train,).
-        x_val: Ids (N_val, L). y_val: etiquetas (N_val,).
+        x_train: Ids (N_train, L).
+        y_train: Etiquetas (N_train,).
+        x_val: Ids (N_val, L).
+        y_val: Etiquetas (N_val,).
         config: Hiperparametros.
         ruta_checkpoint: Donde guarda ModelCheckpoint el mejor modelo (.keras).
 
@@ -210,7 +226,15 @@ def entrenar(
 # ---------- evaluacion ----------
 
 def dividir_seguro(numerador: float, denominador: float) -> float:
-    """Division que devuelve 0 si el denominador es 0."""
+    """Division que devuelve 0 si el denominador es 0.
+
+    Args:
+        numerador: Dividendo.
+        denominador: Divisor.
+
+    Returns:
+        numerador / denominador, o 0.0 si el divisor es 0.
+    """
     return numerador / denominador if denominador else 0.0
 
 
@@ -249,7 +273,13 @@ def evaluar(
     """Metricas del modelo sobre (x, y) con el umbral dado.
 
     Args:
-        x: Ids (N, L). y: etiquetas (N,).
+        modelo: Modelo entrenado (N, L) -> (N, 1).
+        x: Ids (N, L).
+        y: Etiquetas 0/1 (N,).
+        umbral: P(positiva) minima para predecir positiva.
+
+    Returns:
+        Salida de metricas_binarias.
     """
     probabilidades = modelo.predict(x, verbose=0)[:, 0]  # (N,)
     return metricas_binarias(y, (probabilidades >= umbral).astype(int))
@@ -259,7 +289,8 @@ def umbral_optimo(y: np.ndarray, probabilidades: np.ndarray) -> tuple[float, flo
     """Umbral que maximiza el F1 macro (usar SOLO con validacion).
 
     Args:
-        y: Etiquetas (N,). probabilidades: P(positiva) de forma (N,).
+        y: Etiquetas (N,).
+        probabilidades: P(positiva) de forma (N,).
 
     Returns:
         (umbral, f1_macro con ese umbral).
@@ -308,10 +339,15 @@ def diagnosticar_overfitting(historia: dict[str, list[float]]) -> dict[str, Any]
 
 
 def guardar_curvas(historia: dict[str, list[float]], ruta: Path) -> None:
-    """Guarda la grafica train/val de loss y accuracy, marcando la mejor epoca."""
+    """Guarda la grafica train/val de loss y accuracy, marcando la mejor epoca.
+
+    Args:
+        historia: history.history de Keras (loss, val_loss, accuracy, val_accuracy).
+        ruta: Fichero PNG de destino.
+    """
     epocas = np.arange(1, len(historia["loss"]) + 1)
     mejor = int(np.argmin(historia["val_loss"])) + 1
-    figura = Figure(figsize=(11, 4))
+    figura = Figure(figsize=TAM_FIGURA)
     eje_loss, eje_acc = figura.subplots(1, 2)
     for eje, metrica, titulo in [(eje_loss, "loss", "Loss (binary crossentropy)"),
                                  (eje_acc, "accuracy", "Accuracy")]:
@@ -324,57 +360,141 @@ def guardar_curvas(historia: dict[str, list[float]], ruta: Path) -> None:
         eje.legend()
     figura.tight_layout()
     ruta.parent.mkdir(parents=True, exist_ok=True)
-    figura.savefig(ruta, dpi=110)
+    figura.savefig(ruta, dpi=DPI_FIGURA)
 
 
 # ---------- orquestacion ----------
 
-def main(argv: list[str] | None = None) -> None:
-    """Entrena, evalua, guarda el modelo y lo exporta para la web."""
+@dataclass
+class Particiones:
+    """Datos codificados listos para Keras: x (N, L) int y y (N,) int."""
+
+    x_train: np.ndarray
+    y_train: np.ndarray
+    x_val: np.ndarray
+    y_val: np.ndarray
+    x_test: np.ndarray
+    y_test: np.ndarray
+
+
+def leer_argumentos(argv: list[str] | None) -> argparse.Namespace:
+    """Lee las rutas y el numero de epocas de la linea de comandos.
+
+    Args:
+        argv: Argumentos (None = sys.argv).
+
+    Returns:
+        Namespace con datos, salida, web, curvas y epocas.
+    """
     parser = argparse.ArgumentParser(description="Entrena el clasificador de sentimiento")
     parser.add_argument("--datos", type=Path, default=RUTA_DATOS)
     parser.add_argument("--salida", type=Path, default=RUTA_SALIDA)
     parser.add_argument("--web", type=Path, default=RUTA_WEB)
     parser.add_argument("--curvas", type=Path, default=RUTA_CURVAS)
     parser.add_argument("--epocas", type=int, default=ConfigEntrenamiento.epocas)
-    args = parser.parse_args(argv)
-    config = ConfigEntrenamiento(epocas=args.epocas)
-    fijar_semilla(config.semilla)
+    return parser.parse_args(argv)
 
-    datos, vacios = filtrar_textos_vacios(pd.read_parquet(args.datos))
+
+def preparar_datos(
+    datos: pd.DataFrame, config: ConfigEntrenamiento
+) -> tuple[Particiones, dict[str, int], dict[str, int]]:
+    """Division 70/15/15, vocabulario SOLO con train y codificacion.
+
+    Args:
+        datos: Dataset del modelo (columnas texto y etiqueta).
+        config: Hiperparametros de datos.
+
+    Returns:
+        (particiones codificadas, vocabulario, recuento de filas por parte).
+    """
+    datos, vacios = filtrar_textos_vacios(datos)
     train, val, test = dividir_estratificado(datos, config.fracciones, config.semilla)
     vocabulario = construir_vocabulario(train["texto"], config.tam_vocab, config.frec_min)
     x_train, x_val, x_test = (
         codificar(parte["texto"], vocabulario, config.longitud) for parte in (train, val, test)
     )
     y_train, y_val, y_test = (parte["etiqueta"].to_numpy(dtype=int) for parte in (train, val, test))
+    filas = {"textos_vacios_quitados": vacios, "train": len(train),
+             "val": len(val), "test": len(test)}
+    return Particiones(x_train, y_train, x_val, y_val, x_test, y_test), vocabulario, filas
 
-    modelo = construir_modelo(len(vocabulario), config.longitud, ConfigModelo())
-    historia = entrenar(modelo, x_train, y_train, x_val, y_val, config,
-                        args.salida / "mejor_checkpoint.keras").history
-    guardar_curvas(historia, args.curvas)
 
-    prob_val = modelo.predict(x_val, verbose=0)[:, 0]
-    umbral_val, f1_val = umbral_optimo(y_val, prob_val)
-    resumen = {
+def resumir_resultados(
+    modelo: keras.Model,
+    partes: Particiones,
+    historia: dict[str, list[float]],
+    config: ConfigEntrenamiento,
+    extra: dict[str, Any],
+) -> dict[str, Any]:
+    """Metricas de test, umbral optimo en validacion y diagnostico.
+
+    Args:
+        modelo: Modelo ya entrenado.
+        partes: Particiones codificadas.
+        historia: history.history de Keras.
+        config: Hiperparametros (se guardan en el resumen).
+        extra: Datos ya calculados (filas, vocabulario).
+
+    Returns:
+        Diccionario que se guarda como metricas.json.
+    """
+    prob_val = modelo.predict(partes.x_val, verbose=0)[:, 0]  # (N_val,)
+    umbral_val, f1_val = umbral_optimo(partes.y_val, prob_val)
+    return {
         "config": asdict(config),
-        "filas": {"textos_vacios_quitados": vacios, "train": len(train),
-                  "val": len(val), "test": len(test)},
-        "vocabulario": len(vocabulario),
-        "pesos_clase": calcular_pesos_clase(y_train),
+        **extra,
+        "pesos_clase": calcular_pesos_clase(partes.y_train),
         "diagnostico": diagnosticar_overfitting(historia),
-        "test_umbral_0_5": evaluar(modelo, x_test, y_test, config.umbral),
-        "umbral_optimo_val": {"umbral": umbral_val, "f1_macro_val": f1_val,
-                              "test_con_ese_umbral": evaluar(modelo, x_test, y_test, umbral_val)},
+        "test_umbral_0_5": evaluar(modelo, partes.x_test, partes.y_test, config.umbral),
+        "umbral_optimo_val": {
+            "umbral": umbral_val, "f1_macro_val": f1_val,
+            "test_con_ese_umbral": evaluar(modelo, partes.x_test, partes.y_test, umbral_val),
+        },
         "historia": {k: [float(v) for v in vs] for k, vs in historia.items()},
     }
 
-    args.salida.mkdir(parents=True, exist_ok=True)
-    modelo.save(args.salida / "modelo.keras")
-    modelo.export(str(args.salida / "saved_model"), verbose=False)
-    guardar_json(vocabulario, args.salida / "vocab.json")
-    guardar_json(resumen, args.salida / "metricas.json")
-    guardar_json(construir_exportacion(modelo, vocabulario), args.web)
+
+def guardar_artefactos(
+    modelo: keras.Model, vocabulario: dict[str, int], resumen: dict[str, Any],
+    carpeta: Path, ruta_web: Path,
+) -> None:
+    """Guarda .keras, SavedModel, vocabulario, metricas y el JSON de la web.
+
+    Args:
+        modelo: Modelo entrenado.
+        vocabulario: Palabra -> id.
+        resumen: Salida de resumir_resultados.
+        carpeta: Carpeta de modelos_guardados.
+        ruta_web: Destino del modelo.json para TF.js.
+    """
+    carpeta.mkdir(parents=True, exist_ok=True)
+    modelo.save(carpeta / "modelo.keras")
+    modelo.export(str(carpeta / "saved_model"), verbose=False)
+    guardar_json(vocabulario, carpeta / "vocab.json")
+    guardar_json(resumen, carpeta / "metricas.json")
+    guardar_json(construir_exportacion(modelo, vocabulario), ruta_web)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Orquesta: datos -> entrenamiento -> evaluacion -> guardado y exportacion.
+
+    Args:
+        argv: Argumentos de linea de comandos (None = sys.argv).
+    """
+    args = leer_argumentos(argv)
+    config = ConfigEntrenamiento(epocas=args.epocas)
+    fijar_semilla(config.semilla)
+
+    partes, vocabulario, filas = preparar_datos(pd.read_parquet(args.datos), config)
+    modelo = construir_modelo(len(vocabulario), config.longitud, ConfigModelo())
+    historia = entrenar(modelo, partes.x_train, partes.y_train, partes.x_val, partes.y_val,
+                        config, args.salida / "mejor_checkpoint.keras").history
+    guardar_curvas(historia, args.curvas)
+
+    resumen = resumir_resultados(
+        modelo, partes, historia, config, {"filas": filas, "vocabulario": len(vocabulario)}
+    )
+    guardar_artefactos(modelo, vocabulario, resumen, args.salida, args.web)
     print(json.dumps({k: resumen[k] for k in ("filas", "diagnostico", "test_umbral_0_5",
                                                "umbral_optimo_val")}, indent=2, ensure_ascii=False))
 
