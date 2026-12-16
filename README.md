@@ -45,7 +45,7 @@ flowchart LR
 
     CSV --> LIMP
     PYD -- "meteo_estados.parquet" --> LIMP
-    LIMP -- "resenas_modelo.parquet" --> ENT
+    LIMP --> RES[("resenas_modelo<br/>.parquet")] --> ENT
     ENT -- ".keras, SavedModel,<br/>metricas, curvas" --> SAL[("modelos_guardados/<br/>docs/")]
     EXP -- "modelo.json" --> JS
     USR(("Usuario")) -- "escribe una reseña" --> JS
@@ -181,7 +181,8 @@ Abre http://localhost:8000 en el navegador.
   **sin internet**. Si esa copia faltara, se carga del CDN de jsDelivr.
 - El *Panel técnico* (plegado) muestra backend, latencia, `tf.memory().numTensors`,
   un botón para estresar la memoria (200 predicciones sin fugas) y la verificación
-  Python vs navegador (diferencia máxima 6e-8).
+  Python vs navegador (diferencia máxima 1,2e-7 sobre las
+  5 531 reseñas de test, con los mismos ids en todas).
 
 ## Resultados
 
@@ -205,12 +206,12 @@ Abre http://localhost:8000 en el navegador.
 
 | Clase | Precisión | Recall | F1 |
 |---|---:|---:|---:|
-| Negativa | 0,806 | 0,940 | 0,868 |
-| Positiva | 0,974 | 0,907 | 0,939 |
+| Negativa | 0,811 | 0,945 | 0,873 |
+| Positiva | 0,976 | 0,910 | 0,942 |
 
-**Accuracy 0,917 · F1 macro 0,904.** Matriz de confusión (filas = real,
-columnas = predicho): `[[1511, 96], [363, 3561]]`. El umbral óptimo en validación es
-0,46 (F1 macro en test 0,905); se informa, pero la web usa 0,5.
+**Accuracy 0,920 · F1 macro 0,908.** Matriz de confusión (filas = real,
+columnas = predicho): `[[1519, 88], [353, 3571]]`. El umbral óptimo en validación es
+0,34 (F1 macro en test 0,917); se informa, pero la web usa 0,5.
 
 ![Curvas de loss y accuracy](docs/curvas_loss.png)
 
@@ -218,27 +219,48 @@ La `val_loss` es mínima en la **época 2** y luego sube mientras la de train si
 bajando: inicio de sobreajuste. `EarlyStopping` restaura los pesos de esa época.
 Detalle completo en [`docs/metricas.json`](docs/metricas.json).
 
+### Mejora: marcar las negaciones
+
+El tokenizador sustituye la primera palabra con contenido tras un negador (não, nada,
+nem, nenhum, nunca, sem...) por `não_<palabra>`: "nenhum problema" → `nenhum`,
+`não_problema`. Si ese token no está en el vocabulario se usa la palabra original.
+Las listas viajan en `modelo.json` para que Python y la web usen las mismas.
+
+Comparación con la misma división de datos y 5 semillas de entrenamiento
+(media ± desviación típica del F1 macro):
+
+| | Validación | Test |
+|---|---:|---:|
+| Antes | 0,9123 ± 0,0014 | 0,9045 ± 0,0009 |
+| Después | 0,9135 ± 0,0011 | 0,9081 ± 0,0022 |
+
+La mejora es pequeña, pero aparece con las 5 semillas tanto en validación como en test.
+
 ## Limitaciones
 
-Estas tres reseñas son **positivas** y el modelo las da como **negativas**
-(probadas en la web):
+Tres reseñas **positivas** que el modelo original daba como negativas
+(modelo publicado, semilla 42):
 
-| Reseña | P(positiva) |
-|---|---:|
-| "Não é ruim" | < 0,1 % |
-| "Nada de ruim, recomendo" | 3,6 % |
-| "Não tive nenhum problema" | 36,8 % |
+| Reseña | P(positiva) antes | P(positiva) ahora |
+|---|---:|---:|
+| "Não é ruim" | < 0,1 % | 0,2 % (sigue mal) |
+| "Nada de ruim, recomendo" | 3,6 % | 11,6 % (sigue mal) |
+| "Não tive nenhum problema" | 36,8 % | **83,4 %** (corregida) |
 
-**Por qué**: el modelo es una **bolsa de palabras** (media de los embeddings), así que
-ignora el orden y no capta las negaciones. "não", "ruim" y "problema" aprendieron peso
-negativo porque casi siempre aparecen en reseñas negativas, y la media no puede saber
-que "não" está anulando a "ruim".
+**Por qué fallaban**: el modelo es una **bolsa de palabras** (media de los embeddings),
+así que ignora el orden y no capta las negaciones. "não", "ruim" y "problema"
+aprendieron peso negativo.
 
-**Mejoras posibles**: bigramas de negación en el tokenizador ("não_ruim") o una capa
-que vea el orden, como Conv1D o LSTM.
+**Por qué siguen fallando dos**: `não_ruim` solo aparece 2 veces en train y queda fuera
+de las 5 000 palabras del vocabulario, así que se usa "ruim". `não_problema` sí tiene
+ejemplos suficientes. Marcar negaciones solo ayuda con las combinaciones frecuentes.
 
-Otras limitaciones: solo entiende portugués, ve como máximo las 40 primeras palabras
-y el vocabulario es de 5 000 palabras.
+**Mejoras posibles**: más datos con negaciones o una capa que vea el orden, como
+Conv1D o LSTM.
+
+Otras limitaciones: solo entiende portugués, ve como máximo las 40 primeras palabras,
+el vocabulario es de 5 000 palabras y, como no mira la puntuación, la negación puede
+saltar de una frase a la siguiente.
 
 ## Fuentes y licencias
 

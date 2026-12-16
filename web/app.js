@@ -39,7 +39,7 @@ const EJEMPLOS = [
 // ===================== estado =====================
 
 let modelo = null; // tf.Sequential
-let datos = null;  // JSON exportado: arquitectura, vocabulario, prueba
+let datos = null;  // JSON exportado: arquitectura, vocabulario, negacion, prueba
 const latencias = [];
 
 // ===================== utilidades =====================
@@ -72,16 +72,38 @@ function formatearPorcentaje(probabilidad) {
 
 // ===================== tokenizador =====================
 
+// igual que marcar_negaciones() de Python: "não é ruim" -> "não", "é", "não_ruim"
+function marcarNegaciones(palabras) {
+  const { prefijo, negadores, puente } = datos.negacion;
+  let negando = false;
+  return palabras.map((palabra) => {
+    if (negadores.includes(palabra)) {
+      negando = true;
+      return palabra;
+    }
+    if (!negando || puente.includes(palabra)) return palabra;
+    negando = false;
+    return prefijo + palabra;
+  });
+}
+
+// hasOwn y no `in`: "constructor" existe en todos los objetos de JS por herencia
+function enVocabulario(palabra) {
+  return Object.hasOwn(datos.vocabulario, palabra);
+}
+
 /**
  * Analiza cada palabra del texto: su id y si el modelo la reconoce.
+ * Si la palabra negada no esta en el vocabulario se usa la original.
  * Las que pasan de `longitud` se marcan como recortadas (el modelo no las ve).
  * @param {string} texto
  * @returns {{palabra: string, id: number, estado: string}[]}
  */
 function analizarTexto(texto) {
   const palabras = texto.toLowerCase().match(PATRON_PALABRA) || [];
-  return palabras.map((palabra, posicion) => {
-    const id = palabra in datos.vocabulario ? datos.vocabulario[palabra] : ID_OOV;
+  return marcarNegaciones(palabras).map((marcada, posicion) => {
+    const palabra = enVocabulario(marcada) ? marcada : palabras[posicion];
+    const id = enVocabulario(palabra) ? datos.vocabulario[palabra] : ID_OOV;
     let estado = id === ID_OOV ? "desconocida" : "conocida";
     if (posicion >= datos.arquitectura.longitud) estado = "recortada";
     return { palabra, id, estado };

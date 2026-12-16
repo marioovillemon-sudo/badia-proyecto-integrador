@@ -24,7 +24,9 @@ from typing import Any
 import keras
 import numpy as np
 
-from src.procesamiento.texto import tokenizar
+from src.procesamiento.texto import (
+    NEGADORES, PALABRAS_PUENTE, PREFIJO_NEGACION, tokenizar,
+)
 
 TEXTOS_PRUEBA: list[str] = [
     "Produto muito bom, chegou rápido e bem embalado. Recomendo à todos!",
@@ -32,6 +34,10 @@ TEXTOS_PRUEBA: list[str] = [
     "bom",
     "xyzabc",  # solo palabras fuera del vocabulario
     "",
+    "constructor",  # propiedad heredada de los objetos JS: debe salir desconocida
+    "Não é ruim",
+    "Nada de ruim, recomendo",
+    "Não tive nenhum problema",
 ]
 
 
@@ -160,12 +166,17 @@ def construir_exportacion(
         textos: Textos con prediccion de referencia para comparar en la web.
 
     Returns:
-        {"arquitectura", "vocabulario", "prueba"}.
+        {"arquitectura", "vocabulario", "negacion", "prueba"}.
     """
     arquitectura = extraer_arquitectura(modelo)
     return {
         "arquitectura": arquitectura,
         "vocabulario": vocabulario,
+        "negacion": {
+            "prefijo": PREFIJO_NEGACION,
+            "negadores": sorted(NEGADORES),  # ordenado: el JSON sale siempre igual
+            "puente": sorted(PALABRAS_PUENTE),
+        },
         "prueba": predicciones_referencia(modelo, vocabulario, arquitectura["longitud"], textos),
     }
 

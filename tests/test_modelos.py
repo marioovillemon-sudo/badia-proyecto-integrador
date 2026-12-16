@@ -163,6 +163,13 @@ def test_construir_vocabulario(tam_max: int, frec_min: int, esperado: dict[str, 
     assert vocabulario == esperado
 
 
+def test_vocabulario_incluye_palabras_negadas() -> None:
+    # Act
+    vocabulario = ent.construir_vocabulario(["sem problema", "nenhum problema"], 10, 2)
+    # Assert: los dos negadores comparten el token "não_problema"
+    assert vocabulario == {"<pad>": 0, "<oov>": 1, "não_problema": 2}
+
+
 def test_vocabulario_sin_fuga_de_val() -> None:
     # Arrange: "quebrado" solo aparece en validacion
     train, val = ["bom produto"], ["quebrado"]
@@ -312,6 +319,10 @@ def test_exportacion_describe_capas_y_pesos() -> None:
     # texto vacio con mascara -> NaN en Keras -> None en JSON
     assert datos["prueba"][1]["prediccion_python"] is None
     assert 0 <= datos["prueba"][0]["prediccion_python"] <= 1
+    # las listas de negacion viajan en el JSON para que la web use las mismas
+    assert datos["negacion"]["prefijo"] == "não_"
+    assert "nenhum" in datos["negacion"]["negadores"]
+    assert "é" in datos["negacion"]["puente"]
 
 
 def test_exportacion_capa_no_soportada() -> None:

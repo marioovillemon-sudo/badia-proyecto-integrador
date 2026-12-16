@@ -27,7 +27,9 @@ from matplotlib.figure import Figure  # sin pyplot: no abre ventanas
 
 from src.modelos.arquitectura import ConfigModelo, construir_modelo
 from src.modelos.exportacion import construir_exportacion, guardar_json
-from src.procesamiento.texto import ID_OOV, ID_PAD, separar_palabras, tokenizar
+from src.procesamiento.texto import (
+    ID_OOV, ID_PAD, marcar_negaciones, separar_palabras, tokenizar,
+)
 
 RUTA_DATOS: Path = Path("data/processed/resenas_modelo.parquet")
 RUTA_SALIDA: Path = Path("modelos_guardados")
@@ -129,7 +131,9 @@ def construir_vocabulario(
     Returns:
         Diccionario palabra -> id con <pad>=0, <oov>=1 y el resto desde 2.
     """
-    frecuencias = Counter(palabra for texto in textos for palabra in separar_palabras(texto))
+    frecuencias = Counter(
+        palabra for texto in textos for palabra in marcar_negaciones(separar_palabras(texto))
+    )
     vocabulario = {"<pad>": ID_PAD, "<oov>": ID_OOV}
     for palabra, frecuencia in frecuencias.most_common(tam_max - len(vocabulario)):
         if frecuencia < frec_min:

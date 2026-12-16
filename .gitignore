@@ -40,3 +40,6 @@ CLAUDE.md
 # salidas de la prueba de exportacion (se regeneran con scripts/)
 vocab_prueba.json
 web/modelo/prueba_*.json
+
+# guia de estudio personal para la defensa
+docs/GUIA_ESTUDIO.md
